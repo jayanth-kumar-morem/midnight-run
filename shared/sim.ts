@@ -186,6 +186,27 @@ export function beliefAfterTurn(
   return normalize(propagate(notCaught, pawns));
 }
 
+/**
+ * PvP belief update: a human fugitive is not bound by the bot's flee rule. Any stay or orthogonal step that does not
+ * land on a Warden is possible (an illegal choice becomes a stay), so spread the mass uniformly over those cells.
+ * The support is exactly the set of cells Tinsel can reach; a timeout bot step is inside it too.
+ */
+export function beliefAfterTurnAnyMove(
+  belief: Belief,
+  pawns: readonly number[],
+): Belief {
+  const notCaught = normalize(
+    new Map([...belief].filter(([c]) => !pawns.includes(c))),
+  );
+  const out = new Map<number, number>();
+  for (const [c, p] of notCaught) {
+    const options = [c, ...neighbourCells(c).filter((n) => !pawns.includes(n))];
+    for (const n of options)
+      out.set(n, (out.get(n) ?? 0) + p / options.length);
+  }
+  return normalize(out);
+}
+
 export type GameResult = { caught: boolean; turn: number };
 
 /** `oracle`: the strategy is given the true position (point-mass belief) — an upper-bound sanity check. */

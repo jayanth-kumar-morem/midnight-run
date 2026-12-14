@@ -659,6 +659,18 @@ th {
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 1rem;
 }
+.screen.lobby > .btn.link {
+  margin-top: 1rem;
+}
+.my-address {
+  margin-top: 0.9rem;
+}
+.my-address code {
+  word-break: break-all;
+}
+.timeout-note {
+  margin: 0.4rem 0 0;
+}
 .field {
   display: grid;
   gap: 0.35rem;

@@ -88,7 +88,14 @@ export class ChainBackend implements GameBackend {
     throw last
   }
 
-  private async write(fn: WriteName, args: readonly unknown[], label: string) {
+  /**
+   * `nextBlock`: simulate and estimate against the pending block instead of our pinned one. Needed for calls whose
+   * result depends on block.timestamp (timeoutStep): a pinned past block carries an old timestamp, and on a quiet
+   * local node no new block is mined while the fugitive stalls, so the pinned call would always say
+   * TimeoutNotReached.
+   */
+  private async write(fn: WriteName, args: readonly unknown[], label: string, nextBlock = false) {
+    const at = (blockNumber: bigint | undefined) => (nextBlock ? { blockTag: 'pending' as const } : { blockNumber })
     // Simulate first: surfaces custom errors (IllegalPawnMove, NotOver, ...) before any wallet prompt.
     const { request } = await this.fresh((blockNumber) =>
       this.pc.simulateContract({
@@ -97,13 +104,17 @@ export class ChainBackend implements GameBackend {
         functionName: fn,
         args: args as never,
         account: this.wallet.account!,
-        blockNumber,
+        ...at(blockNumber),
       }),
     )
     // Estimate gas at the same pinned block and pass it explicitly. Otherwise the wallet re-estimates against its
     // RPC's "latest", which on Sepolia was once a lagging backend still holding the previous turn's handle: resolve()
     // then reverted in the estimate (KMSInvalidSigner from FHE.checkSignatures) although the proof was valid.
-    const { blockNumber: _pinned, ...sendable } = request as typeof request & { blockNumber?: bigint }
+    const {
+      blockNumber: _pinned,
+      blockTag: _tag,
+      ...sendable
+    } = request as typeof request & { blockNumber?: bigint; blockTag?: string }
     const gas = await this.fresh((blockNumber) =>
       this.pc.estimateContractGas({
         address: this.contract,
@@ -111,7 +122,7 @@ export class ChainBackend implements GameBackend {
         functionName: fn,
         args: args as never,
         account: this.wallet.account!,
-        blockNumber,
+        ...at(blockNumber),
       } as never),
     )
     const hash = await this.wallet.writeContract({
@@ -171,7 +182,7 @@ export class ChainBackend implements GameBackend {
   }
 
   async timeoutStep(id: bigint): Promise<StepResult> {
-    const { tx, events } = await this.write('timeoutStep', [id], 'timeoutStep')
+    const { tx, events } = await this.write('timeoutStep', [id], 'timeoutStep', true)
     const s = events.find((e) => e.eventName === 'Surfaced')
     return { tx, surfacedHandle: s && s.eventName === 'Surfaced' ? s.args.posHandle : null }
   }

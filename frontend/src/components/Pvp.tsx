@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { isAddress, type Address, type Hex } from 'viem'
 import { GAME } from '../config'
 import { revertReason } from '../game/chainBackend'
-import { cellOf, DIRS, type GameBackend, type GameInfo, type TxRecord } from '../game/types'
+import { cellOf, DIRS, type DecryptResult, type GameBackend, type GameInfo, type TxRecord } from '../game/types'
 import type { HandleRecord } from '../game/useWardensGame'
 import { Board } from './Board'
 import { StatusChip } from './StatusChip'
@@ -28,6 +28,7 @@ export function PvpLobby({
   const [joinId, setJoinId] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
 
   const create = async () => {
     setErr(null)
@@ -85,6 +86,18 @@ export function PvpLobby({
           <button type="button" className="btn" onClick={() => void join()} disabled={!joinId || demo}>
             Join game
           </button>
+          {!demo && (
+            <p className="muted small my-address">
+              Your address (send it to the Tinsel player): <code data-testid="my-address">{backend.account}</code>{' '}
+              <button
+                type="button"
+                className="btn ghost small"
+                onClick={() => void navigator.clipboard?.writeText(backend.account).then(() => setCopied(true))}
+              >
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+            </p>
+          )}
           {demo && <p className="muted small">Joining needs a second wallet on a real network.</p>}
         </section>
       </div>
@@ -128,14 +141,25 @@ export function FugitiveScreen({
   const [info, setInfo] = useState<GameInfo | null>(null)
   const [pos, setPos] = useState<number | null>(null)
   const [posH, setPosH] = useState<Hex | null>(null)
-  const [msg, setMsg] = useState('Waiting for the Wardens to make the first move…')
+  const [msg, setMsg] = useState(
+    `Game #${gameId} is yours. The Wardens player joins it from PvP → "Join game" → ${gameId}, then moves first.`,
+  )
   const [busy, setBusy] = useState(false)
   const [txs, setTxs] = useState<TxRecord[]>([])
   const [handles, setHandles] = useState<HandleRecord[]>([])
   const [drawer, setDrawer] = useState(false)
   const [now, setNow] = useState(() => Date.now() / 1000)
   const checkedTurn = useRef(0)
+  const [checked, setChecked] = useState(0) // render copy of checkedTurn: the pad unlocks once the net check is done
   const ended = useRef(false)
+  const ticking = useRef(false)
+  // Latest txs/handles for onEnd without re-creating the polling callbacks on every change.
+  const txsRef = useRef<TxRecord[]>([])
+  const handlesRef = useRef<HandleRecord[]>([])
+  useEffect(() => {
+    txsRef.current = txs
+    handlesRef.current = handles
+  }, [txs, handles])
 
   const reveal = useCallback(
     async (h: Hex) => {
@@ -146,48 +170,99 @@ export function FugitiveScreen({
     [backend],
   )
 
-  const tick = useCallback(async () => {
-    const g = await backend.getGame(gameId)
-    setInfo(g)
-    const h = await backend.posHandle(gameId)
-    if (h !== posH) await reveal(h)
-    if (ended.current) return
-    // After each Wardens' turn, check the public caught bit; settle the game when it is over.
-    const over = g.turn >= g.maxTurns && g.phase === 'wardens'
-    if (g.status === 'active' && g.turn > checkedTurn.current && (g.phase === 'fugitive' || over)) {
-      checkedTurn.current = g.turn
-      const ch = await backend.caughtHandle(gameId)
-      const proof = await backend.publicDecrypt([ch])
-      const caught = proof.clearValues[ch] === true
-      if (caught || over) {
-        ended.current = true
-        setMsg(caught ? 'A Warden stepped onto you. Settling onchain…' : 'You survived the night! Settling onchain…')
+  const settle = useCallback(
+    async (proof: DecryptResult, caught: boolean) => {
+      setMsg(caught ? 'A Warden stepped onto you. Proving it onchain…' : 'You survived the night! Settling onchain…')
+      const pickUp = async () => {
+        // The Wardens' browser may have resolved first: pick up the settled game.
+        const g2 = await backend.getGame(gameId)
+        if (g2.status === 'active') return false
+        onEnd({
+          end: { status: g2.status === 'caught' ? 'caught' : 'escaped', resolveTx: null, trailHandles: await backend.trailHandles(gameId), verifiedOnchain: backend.kind !== 'demo' },
+          txs: txsRef.current,
+          handles: handlesRef.current,
+          mode: 'pvp',
+        })
+        return true
+      }
+      // Both browsers notice the end at about the same time. If both sent `resolve`, one tx would revert (seen on
+      // Sepolia, game 14). The Wardens' browser settles first; Tinsel's browser waits up to 30 s, then settles itself.
+      if (backend.kind !== 'demo') {
+        setMsg(caught ? 'A Warden stepped onto you. Waiting for the result to be proven onchain…' : 'You survived the night! Waiting for the result to be settled onchain…')
+        for (let i = 0; i < 10; i++) {
+          await new Promise((res) => setTimeout(res, 3000))
+          if (await pickUp()) return
+        }
+      }
+      let current = proof
+      for (let attempt = 1; ; attempt++) {
         try {
-          const r = await backend.resolve(gameId, proof)
-          setTxs((t) => [...t, r.tx])
+          const r = await backend.resolve(gameId, current)
           onEnd({
             end: { status: r.status === 'caught' ? 'caught' : 'escaped', resolveTx: r.tx, trailHandles: r.trailHandles, verifiedOnchain: backend.kind !== 'demo' },
-            txs: [...txs, r.tx],
-            handles,
+            txs: [...txsRef.current, r.tx],
+            handles: handlesRef.current,
             mode: 'pvp',
           })
-        } catch {
-          // The Wardens' browser may have resolved first.
-          const g2 = await backend.getGame(gameId)
-          if (g2.status !== 'active') {
-            onEnd({
-              end: { status: g2.status === 'caught' ? 'caught' : 'escaped', resolveTx: null, trailHandles: await backend.trailHandles(gameId), verifiedOnchain: backend.kind !== 'demo' },
-              txs,
-              handles,
-              mode: 'pvp',
-            })
+          return
+        } catch (e) {
+          if (await pickUp()) return
+          // A valid proof can still fail if the RPC node is a block behind (seen on Sepolia). Retry with a fresh one.
+          if (attempt >= 3 || /NotOver/.test(revertReason(e))) {
+            setMsg(`Could not settle the game: ${revertReason(e)}. The Wardens' browser can still settle it.`)
+            // Keep watching: if the other side resolves, pick it up on a later tick.
+            ended.current = false
+            return
           }
+          setMsg(`The network was a step behind. Retrying the proof (${attempt + 1}/3)…`)
+          await new Promise((res) => setTimeout(res, 5000))
+          current = await backend.publicDecrypt([await backend.caughtHandle(gameId)])
         }
+      }
+    },
+    [backend, gameId, onEnd],
+  )
+
+  const tick = useCallback(async () => {
+    // One tick at a time: a slow decrypt must not overlap the next poll.
+    if (ticking.current) return
+    ticking.current = true
+    try {
+      const g = await backend.getGame(gameId)
+      setInfo(g)
+      const h = await backend.posHandle(gameId)
+      if (h !== posH) await reveal(h)
+      if (ended.current) return
+      if (g.status !== 'active') {
+        // Settled by the other browser while we were not looking.
+        ended.current = true
+        onEnd({
+          end: { status: g.status === 'caught' ? 'caught' : 'escaped', resolveTx: null, trailHandles: await backend.trailHandles(gameId), verifiedOnchain: backend.kind !== 'demo' },
+          txs: txsRef.current,
+          handles: handlesRef.current,
+          mode: 'pvp',
+        })
         return
       }
-      setMsg(`Turn ${g.turn}: the Wardens moved. The net missed you. Your move.`)
+      // After each Wardens' turn, check the public caught bit; settle the game when it is over.
+      const over = g.turn >= g.maxTurns && g.phase === 'wardens'
+      if (g.turn > checkedTurn.current && (g.phase === 'fugitive' || over)) {
+        const ch = await backend.caughtHandle(gameId)
+        const proof = await backend.publicDecrypt([ch]) // on failure the next tick retries this turn
+        checkedTurn.current = g.turn
+        setChecked(g.turn)
+        const caught = proof.clearValues[ch] === true
+        if (caught || over) {
+          ended.current = true
+          await settle(proof, caught)
+          return
+        }
+        setMsg(`Turn ${g.turn}: the Wardens moved. The net missed you. Your move.`)
+      }
+    } finally {
+      ticking.current = false
     }
-  }, [backend, gameId, posH, reveal, onEnd, txs, handles])
+  }, [backend, gameId, posH, reveal, onEnd, settle])
 
   useEffect(() => {
     const first = setTimeout(() => void tick().catch((e) => setMsg(revertReason(e))), 0)
@@ -208,6 +283,8 @@ export function FugitiveScreen({
       setMsg('Encrypting your direction and sending it…')
       const r = await backend.moveFugitive(gameId, dir)
       setTxs((t) => [...t, r.tx])
+      // The turn passed to the Wardens: lock the pad now, even if the refresh below is skipped by a running poll.
+      setInfo((i) => (i ? { ...i, phase: 'wardens' } : i))
       setMsg(r.surfacedHandle ? 'You surfaced this turn: everyone can now see where you are!' : 'Moved in secret. Nobody else can tell where, or whether you moved at all.')
       await tick()
     } catch (e) {
@@ -217,7 +294,7 @@ export function FugitiveScreen({
     }
   }
 
-  const yourTurn = info?.status === 'active' && info.phase === 'fugitive'
+  const yourTurn = info?.status === 'active' && info.phase === 'fugitive' && checked >= info.turn
   const timeoutAt = info ? info.lastActionAt + GAME.fugitiveTimeoutSec : 0
   const left = Math.max(0, Math.floor(timeoutAt - now))
 
@@ -231,7 +308,10 @@ export function FugitiveScreen({
           <TurnTrack turn={info?.turn ?? 0} />
         </div>
         <div className="head-right">
-          <StatusChip chip={busy ? 'tx' : yourTurn ? 'idle' : 'waiting'} label={!busy && !yourTurn ? 'Wardens are moving…' : undefined} />
+          <StatusChip
+            chip={busy ? 'tx' : yourTurn ? 'idle' : 'waiting'}
+            label={busy || yourTurn ? undefined : info?.phase === 'fugitive' ? 'Net check: decrypting…' : 'Wardens are moving…'}
+          />
           <button type="button" className="btn ghost small" onClick={() => setDrawer(true)}>
             Under the hood
           </button>

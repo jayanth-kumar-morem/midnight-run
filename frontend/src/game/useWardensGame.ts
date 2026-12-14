@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Hex } from 'viem'
 import { isStepOrStay } from '../../../shared/grid'
-import { beliefAfterTurn, beliefGreedyStrategy, mulberry32, spawnBelief, type Belief } from '../../../shared/sim'
+import {
+  beliefAfterTurn,
+  beliefAfterTurnAnyMove,
+  beliefGreedyStrategy,
+  mulberry32,
+  spawnBelief,
+  type Belief,
+} from '../../../shared/sim'
 import { revertReason } from './chainBackend'
 import { cellOf, type DecryptResult, type GameBackend, type GameInfo, type Pawns, type TxRecord } from './types'
 
@@ -39,6 +46,8 @@ export type WardensGame = {
   suggest: () => void
   resetPlan: () => void
   submit: () => Promise<void>
+  /** PvP: once the fugitive has been idle for FUGITIVE_TIMEOUT, make Tinsel take the bot's random step. */
+  forceStep: () => Promise<void>
 }
 
 /** Drives a Wardens game (solo, or the Wardens' side of PvP) from public information only. */
@@ -169,6 +178,19 @@ export function useWardensGame(backend: GameBackend, gameId: bigint, startTx?: T
     [backend],
   )
 
+  /** PvP (Wardens' side): Tinsel has stepped (or was forced to). Show the new public state. */
+  const afterFugitiveStep = useCallback(
+    async (g: GameInfo) => {
+      setInfo(g)
+      // A human Tinsel may step anywhere legal (next to a Warden too), not only where the solo bot would flee.
+      setBelief((b) => beliefAfterTurnAnyMove(b, g.pawns))
+      for (const s of await backend.surfacings(gameId)) await showSurfacing(s.turn, s.handle)
+      setChip('idle')
+      if (!seenSurface.current.has(g.turn)) setMessage('Tinsel moved. Your turn.')
+    },
+    [backend, gameId, showSurfacing],
+  )
+
   // PvP (Wardens' side): wait for the fugitive, then pick up surfacings.
   useEffect(() => {
     if (!info || info.mode !== 'pvp' || info.status !== 'active' || info.phase !== 'fugitive' || end) return
@@ -179,20 +201,14 @@ export function useWardensGame(backend: GameBackend, gameId: bigint, startTx?: T
     const t = setInterval(() => {
       void (async () => {
         const g = await backend.getGame(gameId)
-        if (g.phase === 'wardens' || g.status !== 'active') {
-          setInfo(g)
-          setBelief((b) => beliefAfterTurn(b, g.pawns))
-          for (const s of await backend.surfacings(gameId)) await showSurfacing(s.turn, s.handle)
-          setChip('idle')
-          if (!seenSurface.current.has(g.turn)) setMessage('Tinsel moved. Your turn.')
-        }
+        if (g.phase === 'wardens' || g.status !== 'active') await afterFugitiveStep(g)
       })().catch(() => {})
     }, backend.kind === 'demo' ? 800 : 4000)
     return () => {
       clearTimeout(kick)
       clearInterval(t)
     }
-  }, [info, backend, gameId, end, showSurfacing])
+  }, [info, backend, gameId, end, afterFugitiveStep])
 
   const selectPawn = (i: number) => setSelected((s) => (s === i ? null : i))
 
@@ -258,6 +274,23 @@ export function useWardensGame(backend: GameBackend, gameId: bigint, startTx?: T
     }
   }
 
+  const forceStep = async () => {
+    if (!info || busy || end) return
+    setBusy(true)
+    try {
+      setChip('tx')
+      setMessage('Tinsel ran out of time. Forcing the same flee-biased random step the solo bot takes…')
+      const r = await backend.timeoutStep(gameId)
+      setTxs((t) => [...t, r.tx])
+      await afterFugitiveStep(await backend.getGame(gameId))
+    } catch (e) {
+      setChip('error')
+      setMessage(`Error: ${revertReason(e)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return {
     info,
     plan,
@@ -276,6 +309,7 @@ export function useWardensGame(backend: GameBackend, gameId: bigint, startTx?: T
     suggest,
     resetPlan,
     submit,
+    forceStep,
   }
 }
 

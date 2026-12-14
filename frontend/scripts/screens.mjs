@@ -12,10 +12,11 @@
 // (read from ../private/.env, or PRIVATE_ENV_PATH) and signs there. The key never enters the page, the bundle or
 // the repo; the page only ever sees the address, tx hashes and signatures. Real Sepolia ETH is spent.
 // Uses the system Chrome (channel "chrome"); set CHROME_PATH to point at another binary.
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
+import { installTestSigner } from './test-signer.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const OUT = process.env.SCREENS_OUT ?? resolve(here, '../../docs/screens')
@@ -86,7 +87,7 @@ try {
   })
   failPage = page
   page.on('dialog', (d) => void d.accept())
-  if (sepolia) await installTestSigner(page)
+  if (sepolia) await installTestSigner(page, 'PLAYER1', log)
   const url = demo ? `${base}?demo=1&seed=7&fast=1` : base
   await page.goto(url)
   await page.getByRole('heading', { name: /Midnight Run/i }).first().waitFor()
@@ -215,88 +216,4 @@ try {
 } finally {
   clearTimeout(watchdog)
   await browser.close()
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Test-only EIP-1193 bridge for --sepolia. Signing happens here in Node; the page gets results only.
-async function installTestSigner(page) {
-  const { createPublicClient, createWalletClient, http } = await import('viem')
-  const { privateKeyToAccount } = await import('viem/accounts')
-  const { sepolia: chain } = await import('viem/chains')
-  const envPath = process.env.PRIVATE_ENV_PATH ?? resolve(here, '../../../private/.env')
-  const line = readFileSync(envPath, 'utf8')
-    .split('\n')
-    .find((l) => l.trim().startsWith('PLAYER1_PRIVATE_KEY='))
-  if (!line) throw new Error('PLAYER1_PRIVATE_KEY not found in the private env file')
-  let key = line.split('=').slice(1).join('=').trim().replace(/^["']|["']$/g, '')
-  if (!key.startsWith('0x')) key = `0x${key}`
-  const account = privateKeyToAccount(key)
-  key = '' // drop our copy; viem's account keeps what it needs in this process
-  const rpc = process.env.SEPOLIA_RPC_URL ?? 'https://ethereum-sepolia-rpc.publicnode.com'
-  const pub = createPublicClient({ chain, transport: http(rpc) })
-  const wallet = createWalletClient({ account, chain, transport: http(rpc) })
-  const txLog = resolve('/tmp', 'midnight-run-sepolia-ui-txs.log')
-  log(`test signer: PLAYER1 ${account.address} (key stays in this Node process)`)
-
-  const handle = async (method, params) => {
-    switch (method) {
-      case 'eth_requestAccounts':
-      case 'eth_accounts':
-        return [account.address]
-      case 'eth_chainId':
-        return `0x${chain.id.toString(16)}`
-      case 'net_version':
-        return String(chain.id)
-      case 'wallet_switchEthereumChain':
-      case 'wallet_addEthereumChain':
-        return null
-      case 'wallet_requestPermissions':
-      case 'wallet_getPermissions':
-        return [{ parentCapability: 'eth_accounts' }]
-      case 'eth_sendTransaction': {
-        const t = params[0]
-        const hash = await wallet.sendTransaction({
-          to: t.to,
-          data: t.data,
-          value: t.value ? BigInt(t.value) : 0n,
-          gas: t.gas ? BigInt(t.gas) : undefined,
-        })
-        const sel = (t.data ?? '').slice(0, 10)
-        log(`tx sent ${hash} (selector ${sel})`)
-        appendFileSync(txLog, `${new Date().toISOString()} ${hash} ${sel}\n`)
-        return hash
-      }
-      case 'eth_signTypedData_v4': {
-        const td = typeof params[1] === 'string' ? JSON.parse(params[1]) : params[1]
-        const { EIP712Domain: _drop, ...types } = td.types
-        return account.signTypedData({ domain: td.domain, types, primaryType: td.primaryType, message: td.message })
-      }
-      case 'personal_sign':
-        return account.signMessage({ message: { raw: params[0] } })
-      default:
-        return pub.request({ method, params })
-    }
-  }
-  await page.exposeFunction('__midnightRunTestSigner', async (method, paramsJson) => {
-    try {
-      const result = await handle(method, JSON.parse(paramsJson))
-      return JSON.stringify({ result }, (_k, v) => (typeof v === 'bigint' ? `0x${v.toString(16)}` : v))
-    } catch (e) {
-      return JSON.stringify({ error: { code: e?.code ?? -32603, message: String(e?.shortMessage ?? e?.message ?? e) } })
-    }
-  })
-  await page.addInitScript(() => {
-    const listeners = new Map()
-    const provider = {
-      isMetaMask: false,
-      request: async ({ method, params }) => {
-        const r = JSON.parse(await window.__midnightRunTestSigner(method, JSON.stringify(params ?? [])))
-        if (r.error) throw Object.assign(new Error(r.error.message), { code: r.error.code })
-        return r.result
-      },
-      on: (ev, fn) => listeners.set(ev, [...(listeners.get(ev) ?? []), fn]),
-      removeListener: (ev, fn) => listeners.set(ev, (listeners.get(ev) ?? []).filter((f) => f !== fn)),
-    }
-    window.ethereum = provider
-  })
 }

@@ -31,3 +31,6 @@ pipeline/*.log
 .DS_Store
 *.log
 *.tsbuildinfo
+
+# vercel CLI link (local only)
+.vercel/

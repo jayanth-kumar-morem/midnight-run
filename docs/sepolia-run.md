@@ -58,6 +58,68 @@ turns) · 3 Caught · 4 Escaped · 5 Caught · 6 Caught · 7 Active turn 3 (UI r
    `startSolo`. The app now uses a 30 s timeout with 5 retries for all its RPC calls. The final UI run (games 12 and 13) had no errors.
 
 
+## S5: PvP on Sepolia (game 14, two wallets, in the UI)
+
+Played on 14 Dec 2026 with `frontend/scripts/pvp.mjs --sepolia --force-timeout`. It ran two Chrome contexts against the
+dev server: Tinsel signed as PLAYER1 and the Wardens as PLAYER2, each through the Node-side test signer (the keys never
+reached the pages). The Wardens followed "Ask the Lantern Keeper" every turn.
+
+| what | result |
+|---|---|
+| game | 14: `createPvP` by PLAYER1 for Wardens PLAYER2; 10 turns; **Escaped** |
+| timeout | Tinsel deliberately skipped turn 1. After 180 s the Wardens pressed "Force Tinsel's step" and `timeoutStep` succeeded (Tinsel took the bot step 24 → 25) |
+| blocked move | On turn 2 Tinsel pressed N toward a Warden (cell 17). The decrypted trail shows a silent stay (25 → 25). Its gas (1,092,342) is inside the range of the legal moves (1,092,342–1,092,386) |
+| private view | Tinsel's browser user-decrypted every new position handle with an EIP-712 signature (relayer `userDecrypt`); the Wardens' browser never did |
+| surfacings | turns 3, 6 and 9 decrypted publicly in the Wardens' browser |
+| settle | `resolve` (10 trail handles) succeeded; both browsers show "✔ Verified onchain"; the replay checks passed in both (6/6, PvP has no flee-rule check) |
+| independent check | `GAME_ID=14 npx hardhat run scripts/verify-game.ts --network sepolia` → `VERIFIED: every check passed`; trail `[24, 25, 25, 24, 16, 24, 16, 24, 25, 24]` |
+| latency | Tinsel's click to tx sent: 10–17 s (encrypting the direction, input proof, simulation, gas estimate; 8 moves). Whole game 711 s including the deliberate 180 s stall |
+| gas | `createPvP` 1,294,733 · PvP `moveWardens` 404,979–415,522 · `moveFugitive` 1,092,342–1,092,386 (1,209,699–1,209,728 on surfacing turns) · `timeoutStep` 1,264,435 · `resolve` 1,284,768 |
+| spend | 22 txs, 0.0000167 ETH in total, at 0.00087–0.00105 gwei |
+
+Issues found in this run and fixed afterwards. The fixes were verified on the local node only; game 14 itself ran the
+code from before the fixes.
+
+1. **Both browsers sent `resolve`.** Both noticed the end at the same time. Both simulations passed, and the second tx
+   reverted onchain (58,264 gas). Tinsel's browser now waits up to 30 s for the Wardens' browser to settle, then picks up
+   the result or settles itself. The local runs after the fix had 0 reverted txs.
+2. **Tinsel's pad re-enabled for a moment after a move.** The refresh after the move was skipped while a poll was
+   running. The script clicked once more on turn 5; that call failed in simulation, so no tx was sent. The pad now locks
+   as soon as the move confirms.
+3. **PvP footprints used the solo bot's flee model.** That model gives no weight to cells next to a Warden, where a
+   human Tinsel may stand. This is why the Keeper held [17,29,23] while Tinsel sat on 16/24, next to the Warden on 17.
+   The Wardens' PvP view now uses a belief over every legal move (`beliefAfterTurnAnyMove`), with a regression test on
+   this game's real trail.
+4. Found on the local node before this run: "Force Tinsel's step" was simulated at our pinned block, whose old
+   timestamp made it revert with `TimeoutNotReached`. `timeoutStep` is now simulated against the pending block. This
+   run confirms it works on Sepolia.
+
+| call | tx | status | gas used | gas price (gwei) | block |
+|---|---|---|---|---|---|
+| createPvP | [0x7ba4e464…](https://sepolia.etherscan.io/tx/0x7ba4e464ca509945e3f484bfc32769c52891526555c2fe0b9814634951117915) | ok | 1294733 | 0.001026498 | 12336641 |
+| moveWardens [9,12,14] | [0xc83bef5d…](https://sepolia.etherscan.io/tx/0xc83bef5d82cec9dd531364b2dd41037e6950131e0593ed5ef7004b595c3b5aeb) | ok | 415518 | 0.001015268 | 12336642 |
+| timeoutStep | [0xeaa14f0f…](https://sepolia.etherscan.io/tx/0xeaa14f0faac16838bca1abce55fec1da51055a38c7069fe95d65685daf4afd19) | ok | 1264435 | 0.001001393 | 12336656 |
+| moveWardens [17,20,22] | [0xc3ac35dd…](https://sepolia.etherscan.io/tx/0xc3ac35ddf14f28e452dbb460ba4afb3d41dfc4f8a296e7de8851b456f7b4098a) | ok | 415518 | 0.001046028 | 12336658 |
+| moveFugitive | [0x09965171…](https://sepolia.etherscan.io/tx/0x099651716c0d5e85ac31895bc357329044289a04ca2663fd12b38f640b56110f) | ok | 1092342 | 0.001001172 | 12336661 |
+| moveWardens [18,28,22] | [0x90328a43…](https://sepolia.etherscan.io/tx/0x90328a4358993d1f89792cf867b2e567b74f3e0b1c9b97822c0a7a16b105c9fb) | ok | 415341 | 0.000889231 | 12336663 |
+| moveFugitive | [0x38e3b228…](https://sepolia.etherscan.io/tx/0x38e3b228182fd26886269ca0db75984595ea9ceef8f699ec12f28e63d45dc701) | ok | 1209699 | 0.000952042 | 12336666 |
+| moveWardens [17,29,23] | [0xb11164c9…](https://sepolia.etherscan.io/tx/0xb11164c9283f66e9233e0199319c080583fd625cc7295d9a111cfe1f65cb6bc3) | ok | 415522 | 0.000956934 | 12336668 |
+| moveFugitive | [0x1bbc14f9…](https://sepolia.etherscan.io/tx/0x1bbc14f9bde3d1facc5dae61a042d7d063928a5c96ab5c80029ed576899016eb) | ok | 1092386 | 0.000983726 | 12336670 |
+| moveWardens [17,29,23] | [0xd2fdf8fe…](https://sepolia.etherscan.io/tx/0xd2fdf8fea21e47305c19b2dbe92e2feb0f9c4f5dca586211f9bec6aef80da110) | ok | 404979 | 0.000966263 | 12336671 |
+| moveFugitive | [0x2829dca9…](https://sepolia.etherscan.io/tx/0x2829dca9bf7e67f2ffe250129c472438b3748179fc967c2746f32fef02f35fd0) | ok | 1092362 | 0.001041993 | 12336673 |
+| moveWardens [17,29,23] | [0x9a68ed14…](https://sepolia.etherscan.io/tx/0x9a68ed146775a6930069b2527f07044555b89402c5e0c3ce3adf5babc4a9f7fc) | ok | 404979 | 0.001003172 | 12336674 |
+| moveFugitive | [0x3e86f032…](https://sepolia.etherscan.io/tx/0x3e86f0322dbd2e5453ce7eb5fcec5c12c8fa75d3c88d97362edda09ef954f11c) | ok | 1209728 | 0.001004719 | 12336676 |
+| moveWardens [17,29,23] | [0x06dd98fb…](https://sepolia.etherscan.io/tx/0x06dd98fb3d9eebdf6739398b951c25915bad5b9edc141fc6bf8cb38fcf84e321) | ok | 404979 | 0.001026913 | 12336677 |
+| moveFugitive | [0x9aef1392…](https://sepolia.etherscan.io/tx/0x9aef139289d1252389a4f5071b4883adac90684c160cd1548f84d106d37b0c31) | ok | 1092366 | 0.000998673 | 12336679 |
+| moveWardens [16,29,23] | [0x6602d9a3…](https://sepolia.etherscan.io/tx/0x6602d9a3da1fad6e223c8aba5d74ff4d0110cf8e5609e93d0be998859bb06129) | ok | 415160 | 0.001046555 | 12336682 |
+| moveFugitive | [0x7c292125…](https://sepolia.etherscan.io/tx/0x7c2921255002c5b199eda86a17860c0fabc826f56ac64ba2f96a166d48033c3f) | ok | 1092350 | 0.000871325 | 12336685 |
+| moveWardens [17,29,23] | [0x7caefbfa…](https://sepolia.etherscan.io/tx/0x7caefbfa83c0e4eb9450150ccbb64d163b645652d443e1aba40cb44422bd15e5) | ok | 415160 | 0.000940591 | 12336686 |
+| moveFugitive | [0x11655838…](https://sepolia.etherscan.io/tx/0x116558384c4eddb3b8b98ef8644e497bb6ef0ca81628882f68b444a3281d3360) | ok | 1209708 | 0.000890437 | 12336689 |
+| moveWardens [9,29,23] | [0xe7b349f7…](https://sepolia.etherscan.io/tx/0xe7b349f7b42cf473571b2d4c72d962e79b98e81943ae35d15075234018d273e1) | ok | 414939 | 0.000940305 | 12336690 |
+| resolve | [0x380c660a…](https://sepolia.etherscan.io/tx/0x380c660aea42542158d1ea901e586cc9a3c417c2fc40a0693966006fb34ffdc4) | ok | 1284768 | 0.00093719 | 12336691 |
+| resolve | [0x0c28dab0…](https://sepolia.etherscan.io/tx/0x0c28dab03a2aa320d6a606f79be06a310317fce57f2a0926cd5234f20a5c91e7) | reverted | 58264 | 0.00093719 | 12336691 |
+total fee: 0.000016699453243943 ETH
+
 ## Earlier status (S1/S2): NEEDS_FUNDING
 
 At S1 and S2 all three wallets held 0 Sepolia ETH, so nothing was sent. Dry-run numbers on the local FHEVM mock are in

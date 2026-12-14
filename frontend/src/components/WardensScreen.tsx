@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { GAME } from '../config'
 import type { GameBackend } from '../game/types'
 import { useWardensGame, type EndState, type HandleRecord } from '../game/useWardensGame'
 import type { TxRecord } from '../game/types'
@@ -22,6 +23,15 @@ export function WardensScreen({ backend, gameId, startTx, onEnd, onQuit }: Props
   const g = useWardensGame(backend, gameId, startTx)
   const [tracks, setTracks] = useState(false)
   const [drawer, setDrawer] = useState(false)
+  const [now, setNow] = useState(() => Date.now() / 1000)
+  const waitingOnFugitive = g.info?.mode === 'pvp' && g.info.status === 'active' && g.info.phase === 'fugitive' && !g.end
+
+  // PvP: a clock for the fugitive's timeout, so the Wardens can force a step if Tinsel stalls.
+  useEffect(() => {
+    if (!waitingOnFugitive) return
+    const t = setInterval(() => setNow(Date.now() / 1000), 1000)
+    return () => clearInterval(t)
+  }, [waitingOnFugitive])
 
   useEffect(() => {
     if (!g.end || !g.info) return
@@ -40,6 +50,7 @@ export function WardensScreen({ backend, gameId, startTx, onEnd, onQuit }: Props
   const changed = g.plan.some((c, i) => c !== info.pawns[i])
   const turnsAgo = g.lastSeen ? info.turn - g.lastSeen.turn : 0
   const canMove = !g.busy && !g.end && info.status === 'active' && info.phase === 'wardens' && info.turn < info.maxTurns
+  const idleLeft = Math.max(0, Math.ceil(info.lastActionAt + GAME.fugitiveTimeoutSec - now))
 
   return (
     <main className="screen game">
@@ -91,6 +102,21 @@ export function WardensScreen({ backend, gameId, startTx, onEnd, onQuit }: Props
           {changed ? 'Move Wardens' : 'Hold positions'}
         </button>
       </div>
+
+      {waitingOnFugitive && (
+        <p className="muted small timeout-note">
+          {idleLeft > 0 ? (
+            `If Tinsel does not move within ${Math.floor(idleLeft / 60)}:${String(idleLeft % 60).padStart(2, '0')}, anyone can force a random step.`
+          ) : (
+            <>
+              Tinsel has stalled.{' '}
+              <button type="button" className="btn small" onClick={() => void g.forceStep()} disabled={g.busy}>
+                Force Tinsel's step
+              </button>
+            </>
+          )}
+        </p>
+      )}
 
       <div className="toggles">
         <label>

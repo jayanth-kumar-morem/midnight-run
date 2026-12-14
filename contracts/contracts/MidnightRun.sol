@@ -62,21 +62,53 @@ contract MidnightRun is ZamaEthereumConfig {
         uint256 trailLength;
     }
 
+    /// @notice Wardens' turns per game. Tinsel escapes if not caught by the end of turn 10.
     uint8 public constant MAX_TURNS = 10;
     /// @notice After this many seconds without a PvP fugitive move, anyone may trigger the bot step.
     uint64 public constant FUGITIVE_TIMEOUT = 180;
 
+    /// @notice Id the next created game will get (ids start at 1).
     uint256 public nextGameId = 1;
     mapping(uint256 id => Game game) internal games;
 
     // Events: plaintext pawns/turns and opaque handles only. Never a position, direction, hit/miss or no-op flag.
+    /// @notice A game was created.
+    /// @param id Game id.
+    /// @param mode Solo or PvP.
+    /// @param wardens Address that moves the Wardens.
+    /// @param fugitive PvP fugitive address; address(0) in solo.
+    /// @param pawns Starting Warden cells.
     event GameStarted(uint256 indexed id, Mode mode, address indexed wardens, address fugitive, uint8[3] pawns);
+    /// @notice The Wardens moved (plaintext cells).
+    /// @param id Game id.
+    /// @param turn Turn number after the move (1..10).
+    /// @param pawns New Warden cells.
     event WardensMoved(uint256 indexed id, uint8 turn, uint8[3] pawns);
+    /// @notice Tinsel took its (encrypted) step. Emitted the same way for a move, a stay and a silent no-op.
+    /// @param id Game id.
+    /// @param turn Current turn.
     event FugitiveMoved(uint256 indexed id, uint8 turn);
+    /// @notice PvP: the fugitive stalled and `timeoutStep` made Tinsel take the bot step.
+    /// @param id Game id.
+    /// @param turn Current turn.
     event FugitiveTimedOut(uint256 indexed id, uint8 turn);
+    /// @notice The accumulated caught bit after a Wardens' move. Its handle is publicly decryptable.
+    /// @param id Game id.
+    /// @param turn Turn of the check.
+    /// @param caughtHandle Handle of the encrypted caught bit (ebool).
     event CatchCheck(uint256 indexed id, uint8 turn, bytes32 caughtHandle);
+    /// @notice Tinsel surfaced: this position handle is publicly decryptable.
+    /// @param id Game id.
+    /// @param turn Surfacing turn (3, 6 or 9).
+    /// @param posHandle Handle of the one-hot position after that turn.
     event Surfaced(uint256 indexed id, uint8 turn, bytes32 posHandle);
+    /// @notice The game ended with a verified proof of the caught bit.
+    /// @param id Game id.
+    /// @param status Caught or Escaped.
     event Resolved(uint256 indexed id, Status status);
+    /// @notice Every trail handle (spawn first) is now publicly decryptable, for replay checks.
+    /// @param id Game id.
+    /// @param handles Trail handles in order.
     event TrailRevealed(uint256 indexed id, bytes32[] handles);
 
     // Errors depend on plaintext state only.
@@ -94,6 +126,7 @@ contract MidnightRun is ZamaEthereumConfig {
     error PawnsOverlap();
 
     /// @notice Lantern Wardens start on row 0.
+    /// @return p The three starting cells (1, 4, 6).
     function startPawns() public pure returns (uint8[3] memory p) {
         p[0] = 1;
         p[1] = 4;
@@ -101,6 +134,8 @@ contract MidnightRun is ZamaEthereumConfig {
     }
 
     /// @notice True on the turns where Tinsel surfaces (its position after that turn becomes public).
+    /// @param turn Turn number.
+    /// @return True for turns 3, 6 and 9.
     function isSurfaceTurn(uint8 turn) public pure returns (bool) {
         return turn == 3 || turn == 6 || turn == 9;
     }
@@ -108,12 +143,15 @@ contract MidnightRun is ZamaEthereumConfig {
     // ------------------------------------------------------------------------------------------------ start
 
     /// @notice Start a solo game: the caller controls the three Wardens, the contract hides Tinsel.
+    /// @return id The new game id.
     function startSolo() external returns (uint256 id) {
         id = _create(Mode.Solo, msg.sender, address(0), _spawn());
     }
 
     /// @notice Start a PvP game: the caller is the fugitive (Tinsel), `wardens` controls the three Wardens.
     /// @dev The spawn is random (not chosen by the fugitive) so it is uniform over rows 2-3 as in solo.
+    /// @param wardens The other player's address; must not be the caller or address(0).
+    /// @return id The new game id.
     function createPvP(address wardens) external returns (uint256 id) {
         if (wardens == address(0) || wardens == msg.sender) revert InvalidWardens();
         id = _create(Mode.PvP, wardens, msg.sender, _spawn());
@@ -123,6 +161,8 @@ contract MidnightRun is ZamaEthereumConfig {
 
     /// @notice Move the three Wardens (each: stay or one orthogonal step), then run the capture check. In solo,
     ///         Tinsel's flee-biased random step follows in the same transaction; in PvP the fugitive moves next.
+    /// @param id Game id.
+    /// @param to New cells for Wardens 0, 1 and 2 (no overlaps). Reverts IllegalPawnMove / PawnsOverlap otherwise.
     function moveWardens(uint256 id, uint8[3] calldata to) external {
         Game storage g = _active(id);
         if (msg.sender != g.wardens) revert NotWardens(id);
@@ -153,6 +193,9 @@ contract MidnightRun is ZamaEthereumConfig {
     /// @notice PvP: the fugitive moves Tinsel with an encrypted direction (0 N, 1 E, 2 S, 3 W, 4 stay).
     /// @dev An off-grid step, a step onto a Warden or any other value silently becomes a stay. The tx, its gas and
     ///      its events are identical either way, so observers cannot tell a no-op from a move.
+    /// @param id Game id.
+    /// @param dir Encrypted direction (externalEuint8 from the relayer SDK, bound to this contract and the caller).
+    /// @param inputProof The input proof returned with `dir`.
     function moveFugitive(uint256 id, externalEuint8 dir, bytes calldata inputProof) external {
         Game storage g = _active(id);
         if (g.mode != Mode.PvP) revert NotPvP(id);
@@ -173,6 +216,7 @@ contract MidnightRun is ZamaEthereumConfig {
 
     /// @notice PvP: if the fugitive has not moved within FUGITIVE_TIMEOUT, anyone can make Tinsel take the same
     ///         flee-biased random step the solo bot uses.
+    /// @param id Game id.
     function timeoutStep(uint256 id) external {
         Game storage g = _active(id);
         if (g.mode != Mode.PvP) revert NotPvP(id);
@@ -186,6 +230,7 @@ contract MidnightRun is ZamaEthereumConfig {
     // ------------------------------------------------------------------------------------------------ resolve
 
     /// @notice End the game with a KMS-signed public decryption of the current `caught` bit.
+    /// @param id Game id.
     /// @param abiEncodedCleartexts `abi.encode(bool caught)` as returned by the relayer (`abiEncodedClearValues`).
     /// @param decryptionProof The relayer's `decryptionProof` for exactly the current caught handle.
     /// @dev The handle list is built from storage, so a proof for another game, an earlier turn (stale handle) or a
@@ -218,6 +263,9 @@ contract MidnightRun is ZamaEthereumConfig {
 
     // ------------------------------------------------------------------------------------------------ views
 
+    /// @notice Public (plaintext) state of a game. All-zero for an unknown id.
+    /// @param id Game id.
+    /// @return info Mode, status, phase, turn, players, last action time, Warden cells and trail length.
     function getGame(uint256 id) external view returns (GameInfo memory info) {
         Game storage g = games[id];
         info = GameInfo({
@@ -236,16 +284,22 @@ contract MidnightRun is ZamaEthereumConfig {
 
     /// @notice Current position handle. Solo: nobody can decrypt it. PvP: only the fugitive (user decryption).
     ///         Publicly decryptable only on surfacing turns (that exact handle) and, via the trail, after resolve.
+    /// @param id Game id.
+    /// @return Handle of the encrypted one-hot position (euint32).
     function posHandle(uint256 id) external view returns (bytes32) {
         return FHE.toBytes32(games[id].pos);
     }
 
     /// @notice Accumulated caught bit handle; publicly decryptable after each Wardens' turn.
+    /// @param id Game id.
+    /// @return Handle of the encrypted caught bit (ebool).
     function caughtHandle(uint256 id) external view returns (bytes32) {
         return FHE.toBytes32(games[id].caught);
     }
 
     /// @notice All trail handles (spawn first). Publicly decryptable only once the game is resolved.
+    /// @param id Game id.
+    /// @return out Trail handles in order: spawn, then the position after each of Tinsel's steps.
     function trailHandles(uint256 id) external view returns (bytes32[] memory out) {
         euint32[] storage t = games[id].trail;
         out = new bytes32[](t.length);
@@ -253,6 +307,11 @@ contract MidnightRun is ZamaEthereumConfig {
     }
 
     /// @notice Preflight for `resolve`: checks a relayer result for the current caught handle without a tx.
+    /// @param id Game id.
+    /// @param abiEncodedCleartexts `abi.encode(bool caught)` from the relayer.
+    /// @param decryptionProof The relayer's KMS signatures.
+    /// @return valid True if the KMS signatures match the current caught handle and cleartext.
+    /// @return caught The decrypted bit (false when `valid` is false).
     function isCaughtProofValid(
         uint256 id,
         bytes calldata abiEncodedCleartexts,
