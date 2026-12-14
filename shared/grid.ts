@@ -28,7 +28,9 @@ export function neighbourCells(cell: number): number[] {
 }
 
 export function isStepOrStay(from: number, to: number): boolean {
-  return to >= 0 && to < CELLS && (from === to || neighbourCells(from).includes(to));
+  return (
+    to >= 0 && to < CELLS && (from === to || neighbourCells(from).includes(to))
+  );
 }
 
 /** Pawn cells and their neighbours. */
@@ -43,6 +45,7 @@ export function dangerCells(pawns: readonly number[]): Set<number> {
 
 /** Decode a one-hot position; throws if not exactly one bit set in 0..31. */
 export function cellFromOneHot(v: bigint): number {
-  if (v <= 0n || v >= 1n << 32n || (v & (v - 1n)) !== 0n) throw new Error(`not one-hot: ${v}`);
+  if (v <= 0n || v >= 1n << 32n || (v & (v - 1n)) !== 0n)
+    throw new Error(`not one-hot: ${v}`);
   return v.toString(2).length - 1;
 }

@@ -280,3 +280,16 @@ Docs: https://docs.zama.org/protocol/solidity-guides/development-guide/hcu.md
 - **MidnightRun on the mock** (`computeTransactionHCU`):
   - `startSolo`: 269,096 global HCU, 269,032 depth.
   - Solo `moveWardens` (41 FHE ops): 1,817,000 global HCU (9.1% of 20M) and 674,000 depth (13.5% of 5M).
+
+## 13. S2 findings (14 Dec 2026)
+
+- **`FHE.eq(euint8, uint8)` works as the PvP direction matcher.** It is the scalar overload (FHE.sol L5743). An unknown direction value matches no candidate, so it becomes a stay.
+- **`FHE.allow(pos, fugitive)` must be re-granted on every new handle.** Each `select` result is a new handle. `MidnightRun._grant` does this on every write.
+- **Encrypted-input calldata varies in gas** (4 gas per zero byte, 16 per non-zero byte). Execution gas does not vary. Tests compare `gasUsed - calldataGas` when they check that illegal and legal PvP moves are indistinguishable.
+- **`fhevm.publicDecrypt` accepts many handles in one call.** The mock decrypted the 8–11 trail handles together. The relayer's documented limit is 2048 bits per request, about 64 × euint32.
+- **Mock HCU after the S2 bot step (3 passes):**
+  - solo `moveWardens`: 2,388,000 global / 894,000 depth
+  - PvP `timeoutStep`: 2,249,000 / 894,000
+  - PvP `moveFugitive`: 1,311,000 / 479,000
+  - PvP `moveWardens`: 139,000 / 139,000
+  - `resolve`: 0 HCU (ACL and signature checks only)

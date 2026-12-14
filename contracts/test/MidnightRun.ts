@@ -315,33 +315,42 @@ describe("MidnightRun (solo, mock)", function () {
       expect(publicDecryptFailed).to.eq(true);
     });
 
-    it("events carry only plaintext pawns/turns and the caught handle, never the position", async function () {
+    it("events carry only plaintext pawns/turns and handles; a position handle appears only in Surfaced on 3/6/9", async function () {
       const expected: Record<string, string[]> = {
         GameStarted: ["id", "mode", "wardens", "fugitive", "pawns"],
         WardensMoved: ["id", "turn", "pawns"],
         FugitiveMoved: ["id", "turn"],
         CatchCheck: ["id", "turn", "caughtHandle"],
+        Surfaced: ["id", "turn", "posHandle"],
       };
       const tx = await game.connect(wardens).startSolo();
       const id = await gameIdFrom(game, tx);
       const logs: Log[] = [...(await tx.wait())!.logs];
       const posHandles: string[] = [await game.posHandle(id)];
       const posValues: bigint[] = [BigInt(2 ** (await decryptCell(game, id)))];
-      for (const to of [
+      const moves: Pawns[] = [
         [9, 12, 14],
         [17, 20, 22],
         [18, 21, 23],
-      ] as Pawns[]) {
+        [17, 20, 22],
+      ];
+      for (const to of moves) {
         logs.push(...(await (await game.connect(wardens).moveWardens(id, to)).wait())!.logs);
         posHandles.push(await game.posHandle(id));
         posValues.push(BigInt(2 ** (await decryptCell(game, id))));
       }
       const ours = logs.filter((l) => l.address.toLowerCase() === gameAddr.toLowerCase());
-      expect(ours.length).to.eq(1 + 3 * 3);
+      expect(ours.length).to.eq(1 + moves.length * 3 + 1); // + one Surfaced (turn 3)
       for (const l of ours) {
         const parsed = game.interface.parseLog(l)!;
         expect(Object.keys(expected)).to.include(parsed.name);
         expect(parsed.fragment.inputs.map((i) => i.name)).to.deep.eq(expected[parsed.name]);
+        if (parsed.name === "Surfaced") {
+          // Intentional: the handle (not the value) of the position right after turn 3.
+          expect(parsed.args.turn).to.eq(3n);
+          expect(parsed.args.posHandle).to.eq(posHandles[3]);
+          continue;
+        }
         const flat = JSON.stringify(parsed.args.toArray(), (_k, v) => (typeof v === "bigint" ? v.toString() : v));
         for (const h of posHandles) expect(flat.toLowerCase()).to.not.include(h.toLowerCase().slice(2));
         // Exact field lists (above) are the real guarantee. As a belt-and-braces check, no argument equals a

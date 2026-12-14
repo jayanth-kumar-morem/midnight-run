@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {FHE, ebool, euint8, euint32} from "@fhevm/solidity/lib/FHE.sol";
+import {FHE, ebool, euint8, euint32, externalEuint8} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {GridMasks} from "./GridMasks.sol";
 
-/// @title Midnight Run: Catch the Tinsel Thief (S1 spike: solo core)
-/// @notice Tinsel hides on an 8x4 grid as an encrypted one-hot euint32. In solo mode the contract is both the
-///         hider and the referee: it moves Tinsel with FHE randomness and checks captures, and no address
-///         (deployer included) is ever granted decrypt access to the position. Only the accumulated `caught`
-///         bit is made publicly decryptable after every Wardens' turn.
+/// @title Midnight Run: Catch the Tinsel Thief
+/// @author Jayanth Kumar
+/// @notice Tinsel hides on an 8x4 grid as an encrypted one-hot euint32. Three Lantern Wardens (plaintext pawns)
+///         hunt it. The contract checks captures on the ciphertext and publishes one bit per turn (`caught`).
+///         Tinsel surfaces (its position is made publicly decryptable) on turns 3, 6 and 9. When the game is
+///         resolved, the whole trail is made publicly decryptable so anyone can replay and check every step.
+///
+///         Solo: the contract is the fugitive. It moves Tinsel with FHE randomness, and no address (deployer
+///         included) is granted ACL access to the position: `FHE.allowThis` only.
+///         PvP: a human fugitive steers Tinsel with encrypted directions and is the only address granted
+///         `FHE.allow` on the position. The Wardens' player never is.
 contract MidnightRun is ZamaEthereumConfig {
     enum Mode {
         Solo,
@@ -21,21 +27,44 @@ contract MidnightRun is ZamaEthereumConfig {
         Caught,
         Escaped
     }
+    /// @dev Whose move it is. Solo games are always `Wardens` (Tinsel steps inside the Wardens' tx).
+    enum Phase {
+        Wardens,
+        Fugitive
+    }
 
     struct Game {
         Mode mode;
         Status status;
+        Phase phase;
         uint8 turn;
         uint8 maxTurns;
         address wardens;
         address fugitive; // address(0) in solo
         uint64 lastActionAt;
         uint8[3] pawns;
-        euint32 pos; // one-hot, bit i = cell i; ACL: this contract only
-        ebool caught; // OR of every capture check so far; publicly decryptable after each turn
+        euint32 pos; // one-hot, bit i = cell i
+        ebool caught; // OR of every capture check so far; publicly decryptable after each Wardens' turn
+        euint32[] trail; // trail[0] = spawn, then pos after every fugitive step; public only after resolve
+    }
+
+    /// @notice Read-only snapshot of a game's public (plaintext) state.
+    struct GameInfo {
+        Mode mode;
+        Status status;
+        Phase phase;
+        uint8 turn;
+        uint8 maxTurns;
+        address wardens;
+        address fugitive;
+        uint64 lastActionAt;
+        uint8[3] pawns;
+        uint256 trailLength;
     }
 
     uint8 public constant MAX_TURNS = 10;
+    /// @notice After this many seconds without a PvP fugitive move, anyone may trigger the bot step.
+    uint64 public constant FUGITIVE_TIMEOUT = 180;
 
     uint256 public nextGameId = 1;
     mapping(uint256 id => Game game) internal games;
@@ -44,13 +73,23 @@ contract MidnightRun is ZamaEthereumConfig {
     event GameStarted(uint256 indexed id, Mode mode, address indexed wardens, address fugitive, uint8[3] pawns);
     event WardensMoved(uint256 indexed id, uint8 turn, uint8[3] pawns);
     event FugitiveMoved(uint256 indexed id, uint8 turn);
+    event FugitiveTimedOut(uint256 indexed id, uint8 turn);
     event CatchCheck(uint256 indexed id, uint8 turn, bytes32 caughtHandle);
+    event Surfaced(uint256 indexed id, uint8 turn, bytes32 posHandle);
+    event Resolved(uint256 indexed id, Status status);
+    event TrailRevealed(uint256 indexed id, bytes32[] handles);
 
     // Errors depend on plaintext state only.
     error UnknownGame(uint256 id);
     error GameNotActive(uint256 id);
     error NotWardens(uint256 id);
+    error NotFugitive(uint256 id);
+    error NotPvP(uint256 id);
+    error WrongPhase(uint256 id);
     error NoTurnsLeft(uint256 id);
+    error NotOver(uint256 id);
+    error TimeoutNotReached(uint256 id, uint64 readyAt);
+    error InvalidWardens();
     error IllegalPawnMove(uint8 pawn, uint8 from, uint8 to);
     error PawnsOverlap();
 
@@ -61,76 +100,142 @@ contract MidnightRun is ZamaEthereumConfig {
         p[2] = 6;
     }
 
-    // ---------------------------------------------------------------- solo
-
-    /// @notice Start a solo game: the caller controls the three Wardens, the contract hides Tinsel.
-    /// @dev Spawn = 1 << (16 + rand[0,16)): uniform over the 16 cells of rows 2-3, out of reach of row 0.
-    function startSolo() external returns (uint256 id) {
-        euint8 r = FHE.randEuint8(16);
-        euint32 pos = FHE.shl(FHE.asEuint32(1), FHE.add(r, uint8(16)));
-        id = _create(Mode.Solo, msg.sender, address(0), pos);
+    /// @notice True on the turns where Tinsel surfaces (its position after that turn becomes public).
+    function isSurfaceTurn(uint8 turn) public pure returns (bool) {
+        return turn == 3 || turn == 6 || turn == 9;
     }
 
-    /// @notice Move the three Wardens (each: stay or one orthogonal step), then run the capture check and, in
-    ///         solo, Tinsel's flee-biased random step in the same transaction.
+    // ------------------------------------------------------------------------------------------------ start
+
+    /// @notice Start a solo game: the caller controls the three Wardens, the contract hides Tinsel.
+    function startSolo() external returns (uint256 id) {
+        id = _create(Mode.Solo, msg.sender, address(0), _spawn());
+    }
+
+    /// @notice Start a PvP game: the caller is the fugitive (Tinsel), `wardens` controls the three Wardens.
+    /// @dev The spawn is random (not chosen by the fugitive) so it is uniform over rows 2-3 as in solo.
+    function createPvP(address wardens) external returns (uint256 id) {
+        if (wardens == address(0) || wardens == msg.sender) revert InvalidWardens();
+        id = _create(Mode.PvP, wardens, msg.sender, _spawn());
+    }
+
+    // ------------------------------------------------------------------------------------------------ moves
+
+    /// @notice Move the three Wardens (each: stay or one orthogonal step), then run the capture check. In solo,
+    ///         Tinsel's flee-biased random step follows in the same transaction; in PvP the fugitive moves next.
     function moveWardens(uint256 id, uint8[3] calldata to) external {
         Game storage g = _active(id);
         if (msg.sender != g.wardens) revert NotWardens(id);
+        if (g.phase != Phase.Wardens) revert WrongPhase(id);
         if (g.turn >= g.maxTurns) revert NoTurnsLeft(id);
 
-        uint8[3] memory p = g.pawns;
-        for (uint8 i = 0; i < 3; i++) {
-            if (!GridMasks.isStepOrStay(p[i], to[i])) revert IllegalPawnMove(i, p[i], to[i]);
-        }
-        if (to[0] == to[1] || to[0] == to[2] || to[1] == to[2]) revert PawnsOverlap();
-        p = to;
+        _checkPawnMoves(g.pawns, to);
+        uint8[3] memory p = to;
         g.pawns = p;
         uint8 turn = ++g.turn;
         g.lastActionAt = uint64(block.timestamp);
 
         // Capture check: did any Warden land on Tinsel?
-        ebool hit = FHE.ne(FHE.and(g.pos, GridMasks.pawnMask(p)), uint32(0));
-        ebool caught = FHE.or(g.caught, hit);
-
-        // Tinsel's step (solo). Frozen once caught.
-        euint32 pos = g.pos;
-        if (g.mode == Mode.Solo) {
-            euint32 next = _botStep(pos, GridMasks.dangerMask(p));
-            pos = FHE.select(caught, pos, next);
-        }
-
-        g.pos = FHE.allowThis(pos);
+        ebool caught = FHE.or(g.caught, FHE.ne(FHE.and(g.pos, GridMasks.pawnMask(p)), uint32(0)));
         g.caught = FHE.allowThis(caught);
         FHE.makePubliclyDecryptable(caught);
 
         emit WardensMoved(id, turn, p);
-        emit FugitiveMoved(id, turn);
         emit CatchCheck(id, turn, FHE.toBytes32(caught));
+
+        if (g.mode == Mode.Solo) {
+            _commitStep(g, id, _botStep(g.pos, GridMasks.dangerMask(p)));
+        } else if (turn < g.maxTurns) {
+            g.phase = Phase.Fugitive; // after the last Wardens' turn the game only awaits `resolve`
+        }
     }
 
-    // ---------------------------------------------------------------- views (handles only)
+    /// @notice PvP: the fugitive moves Tinsel with an encrypted direction (0 N, 1 E, 2 S, 3 W, 4 stay).
+    /// @dev An off-grid step, a step onto a Warden or any other value silently becomes a stay. The tx, its gas and
+    ///      its events are identical either way, so observers cannot tell a no-op from a move.
+    function moveFugitive(uint256 id, externalEuint8 dir, bytes calldata inputProof) external {
+        Game storage g = _active(id);
+        if (g.mode != Mode.PvP) revert NotPvP(id);
+        if (msg.sender != g.fugitive) revert NotFugitive(id);
+        if (g.phase != Phase.Fugitive) revert WrongPhase(id);
 
-    function getGame(
-        uint256 id
-    )
-        external
-        view
-        returns (
-            Mode mode,
-            Status status,
-            uint8 turn,
-            uint8 maxTurns,
-            address wardens,
-            address fugitive,
-            uint64 lastActionAt,
-            uint8[3] memory pawns
-        )
-    {
+        euint8 d = FHE.fromExternal(dir, inputProof);
+        euint32 pos = g.pos;
+        euint32[4] memory cand = _candidates(pos); // N, E, S, W
+        uint32 free = ~GridMasks.pawnMask(g.pawns);
+        euint32 chosen = pos;
+        for (uint8 k = 0; k < 4; k++) {
+            ebool legal = FHE.ne(FHE.and(cand[k], free), uint32(0)); // on-grid and not onto a Warden
+            chosen = FHE.select(FHE.and(FHE.eq(d, k), legal), cand[k], chosen);
+        }
+        _commitStep(g, id, chosen);
+    }
+
+    /// @notice PvP: if the fugitive has not moved within FUGITIVE_TIMEOUT, anyone can make Tinsel take the same
+    ///         flee-biased random step the solo bot uses.
+    function timeoutStep(uint256 id) external {
+        Game storage g = _active(id);
+        if (g.mode != Mode.PvP) revert NotPvP(id);
+        if (g.phase != Phase.Fugitive) revert WrongPhase(id);
+        uint64 readyAt = g.lastActionAt + FUGITIVE_TIMEOUT;
+        if (block.timestamp < readyAt) revert TimeoutNotReached(id, readyAt);
+        emit FugitiveTimedOut(id, g.turn);
+        _commitStep(g, id, _botStep(g.pos, GridMasks.dangerMask(g.pawns)));
+    }
+
+    // ------------------------------------------------------------------------------------------------ resolve
+
+    /// @notice End the game with a KMS-signed public decryption of the current `caught` bit.
+    /// @param abiEncodedCleartexts `abi.encode(bool caught)` as returned by the relayer (`abiEncodedClearValues`).
+    /// @param decryptionProof The relayer's `decryptionProof` for exactly the current caught handle.
+    /// @dev The handle list is built from storage, so a proof for another game, an earlier turn (stale handle) or a
+    ///      forged cleartext fails `FHE.checkSignatures`. Status leaves `Active` exactly once (no replay).
+    ///      caught -> Caught; not caught on the final turn -> Escaped; otherwise reverts NotOver.
+    ///      On end every trail handle is made publicly decryptable.
+    function resolve(uint256 id, bytes calldata abiEncodedCleartexts, bytes calldata decryptionProof) external {
+        Game storage g = _active(id);
+        bytes32[] memory handles = new bytes32[](1);
+        handles[0] = FHE.toBytes32(g.caught);
+        FHE.checkSignatures(handles, abiEncodedCleartexts, decryptionProof);
+        bool caught = abi.decode(abiEncodedCleartexts, (bool));
+
+        Status s;
+        if (caught) s = Status.Caught;
+        else if (g.turn >= g.maxTurns) s = Status.Escaped;
+        else revert NotOver(id);
+        g.status = s;
+        g.lastActionAt = uint64(block.timestamp);
+
+        uint256 n = g.trail.length;
+        bytes32[] memory trail = new bytes32[](n);
+        for (uint256 i = 0; i < n; i++) {
+            FHE.makePubliclyDecryptable(g.trail[i]);
+            trail[i] = FHE.toBytes32(g.trail[i]);
+        }
+        emit Resolved(id, s);
+        emit TrailRevealed(id, trail);
+    }
+
+    // ------------------------------------------------------------------------------------------------ views
+
+    function getGame(uint256 id) external view returns (GameInfo memory info) {
         Game storage g = games[id];
-        return (g.mode, g.status, g.turn, g.maxTurns, g.wardens, g.fugitive, g.lastActionAt, g.pawns);
+        info = GameInfo({
+            mode: g.mode,
+            status: g.status,
+            phase: g.phase,
+            turn: g.turn,
+            maxTurns: g.maxTurns,
+            wardens: g.wardens,
+            fugitive: g.fugitive,
+            lastActionAt: g.lastActionAt,
+            pawns: g.pawns,
+            trailLength: g.trail.length
+        });
     }
 
-    /// @notice Current position handle. Nobody can decrypt it (ACL: this contract only).
+    /// @notice Current position handle. Solo: nobody can decrypt it. PvP: only the fugitive (user decryption).
+    ///         Publicly decryptable only on surfacing turns (that exact handle) and, via the trail, after resolve.
     function posHandle(uint256 id) external view returns (bytes32) {
         return FHE.toBytes32(games[id].pos);
     }
@@ -140,9 +245,14 @@ contract MidnightRun is ZamaEthereumConfig {
         return FHE.toBytes32(games[id].caught);
     }
 
-    /// @notice Spike helper: verify a relayer public-decryption result for the current caught handle.
-    /// @dev The handle is read from storage, so a proof for another handle/turn cannot be substituted.
-    ///      S2 replaces this with a state-changing `resolve` that uses FHE.checkSignatures.
+    /// @notice All trail handles (spawn first). Publicly decryptable only once the game is resolved.
+    function trailHandles(uint256 id) external view returns (bytes32[] memory out) {
+        euint32[] storage t = games[id].trail;
+        out = new bytes32[](t.length);
+        for (uint256 i = 0; i < t.length; i++) out[i] = FHE.toBytes32(t[i]);
+    }
+
+    /// @notice Preflight for `resolve`: checks a relayer result for the current caught handle without a tx.
     function isCaughtProofValid(
         uint256 id,
         bytes calldata abiEncodedCleartexts,
@@ -154,7 +264,12 @@ contract MidnightRun is ZamaEthereumConfig {
         if (valid) caught = abi.decode(abiEncodedCleartexts, (bool));
     }
 
-    // ---------------------------------------------------------------- internals
+    // ------------------------------------------------------------------------------------------------ internals
+
+    /// @dev 1 << (16 + rand[0,16)): uniform over the 16 cells of rows 2-3, out of reach of the row-0 Wardens.
+    function _spawn() internal returns (euint32) {
+        return FHE.shl(FHE.asEuint32(1), FHE.add(FHE.randEuint8(16), uint8(16)));
+    }
 
     function _create(Mode mode, address wardens, address fugitive, euint32 pos) internal returns (uint256 id) {
         id = nextGameId++;
@@ -167,9 +282,42 @@ contract MidnightRun is ZamaEthereumConfig {
         g.lastActionAt = uint64(block.timestamp);
         uint8[3] memory p = startPawns();
         g.pawns = p;
-        g.pos = FHE.allowThis(pos);
+        g.pos = _grant(g, pos);
+        g.trail.push(g.pos);
         g.caught = FHE.allowThis(FHE.asEbool(false));
         emit GameStarted(id, mode, wardens, fugitive, p);
+    }
+
+    /// @dev Store Tinsel's step: freeze if caught, grant ACL, extend the trail, surface on 3/6/9.
+    function _commitStep(Game storage g, uint256 id, euint32 next) internal {
+        euint32 pos = _grant(g, FHE.select(g.caught, g.pos, next));
+        g.pos = pos;
+        g.trail.push(pos);
+        uint8 turn = g.turn;
+        if (g.mode == Mode.PvP) {
+            g.phase = Phase.Wardens;
+            g.lastActionAt = uint64(block.timestamp);
+        }
+        emit FugitiveMoved(id, turn);
+        if (isSurfaceTurn(turn)) {
+            FHE.makePubliclyDecryptable(pos);
+            emit Surfaced(id, turn, FHE.toBytes32(pos));
+        }
+    }
+
+    /// @dev ACL for a new position handle: the contract always; the fugitive only in PvP. Never the Wardens.
+    function _grant(Game storage g, euint32 pos) internal returns (euint32) {
+        FHE.allowThis(pos);
+        if (g.mode == Mode.PvP) FHE.allow(pos, g.fugitive);
+        return pos;
+    }
+
+    /// @dev Each Warden stays or takes one orthogonal step inside the grid; no two Wardens share a cell.
+    function _checkPawnMoves(uint8[3] memory from, uint8[3] calldata to) internal pure {
+        for (uint8 i = 0; i < 3; i++) {
+            if (!GridMasks.isStepOrStay(from[i], to[i])) revert IllegalPawnMove(i, from[i], to[i]);
+        }
+        if (to[0] == to[1] || to[0] == to[2] || to[1] == to[2]) revert PawnsOverlap();
     }
 
     function _active(uint256 id) internal view returns (Game storage g) {
@@ -178,32 +326,40 @@ contract MidnightRun is ZamaEthereumConfig {
         if (g.status != Status.Active) revert GameNotActive(id);
     }
 
-    /// @dev Flee-biased random step. Candidates E, W, S, N via plaintext-masked shifts (an edge gives 0).
-    ///      A candidate is "safe" if it lies outside the danger mask (Warden cells + their neighbours).
-    ///      Pass 1 picks some safe candidate if any exists (else stay); pass 2 overrides it with each safe
-    ///      candidate whose random bit is set. Result: a random safe step, or a stay if none is safe.
-    ///      Biased by construction (later candidates win ties); not uniform.
+    /// @dev Neighbour candidates N, E, S, W via plaintext-masked scalar shifts. An off-grid step gives 0.
+    function _candidates(euint32 pos) internal returns (euint32[4] memory c) {
+        c[0] = FHE.shr(FHE.and(pos, GridMasks.NOT_ROW0), uint8(8)); // N
+        c[1] = FHE.shl(FHE.and(pos, GridMasks.NOT_COL7), uint8(1)); // E
+        c[2] = FHE.shl(FHE.and(pos, GridMasks.NOT_ROW3), uint8(8)); // S
+        c[3] = FHE.shr(FHE.and(pos, GridMasks.NOT_COL0), uint8(1)); // W
+    }
+
+    /// @dev Flee-biased random step. A candidate is "safe" if it lies outside the danger mask (Warden cells and
+    ///      their neighbours). One encrypted random byte r drives three passes:
+    ///        pass 1: the last safe candidate (so Tinsel moves whenever any safe cell exists, else stays);
+    ///        pass 2: overridden by each safe candidate whose bit (r >> (k + 2)) & 1 is set;
+    ///        pass 3: overridden by candidate (r & 3) if it is safe.
+    ///      With all four directions safe the step is uniform (pass 3); when some are blocked, the fallback
+    ///      passes favour later candidates in N, E, S, W order. Biased overall; not uniform.
     function _botStep(euint32 pos, uint32 danger) internal returns (euint32 chosen) {
         uint32 safeCells = ~danger;
-        euint32[4] memory cand;
-        cand[0] = FHE.shl(FHE.and(pos, GridMasks.NOT_COL7), uint8(1)); // E
-        cand[1] = FHE.shr(FHE.and(pos, GridMasks.NOT_COL0), uint8(1)); // W
-        cand[2] = FHE.shl(FHE.and(pos, GridMasks.NOT_ROW3), uint8(8)); // S
-        cand[3] = FHE.shr(FHE.and(pos, GridMasks.NOT_ROW0), uint8(8)); // N
-
+        euint32[4] memory cand = _candidates(pos);
         ebool[4] memory safe;
         for (uint256 k = 0; k < 4; k++) {
             safe[k] = FHE.ne(FHE.and(cand[k], safeCells), uint32(0));
         }
-
         euint8 r = FHE.randEuint8();
         chosen = pos;
         for (uint256 k = 0; k < 4; k++) {
             chosen = FHE.select(safe[k], cand[k], chosen);
         }
         for (uint256 k = 0; k < 4; k++) {
-            ebool b = FHE.ne(FHE.and(r, uint8(1 << k)), uint8(0));
+            ebool b = FHE.ne(FHE.and(r, uint8(1 << (k + 2))), uint8(0));
             chosen = FHE.select(FHE.and(safe[k], b), cand[k], chosen);
+        }
+        euint8 pick = FHE.and(r, uint8(3));
+        for (uint8 k = 0; k < 4; k++) {
+            chosen = FHE.select(FHE.and(safe[k], FHE.eq(pick, k)), cand[k], chosen);
         }
     }
 }

@@ -2,6 +2,28 @@
 
 Measured on Sepolia; wall-clock times include RPC polling.
 
+## Status (S2, 14 Dec 2026): still NEEDS_FUNDING
+
+At S2 (Sepolia block ~12335678) all three wallets still held 0 ETH. `scripts/e2e-sepolia.ts` stopped at its balance
+check (needs >= 0.02 ETH) and sent nothing. Once the deployer is funded, run both scripts in this order:
+
+```sh
+cd contracts
+npx hardhat run scripts/spike-sepolia.ts --network sepolia   # S1 spike: start + 2 turns + caught decrypt
+npx hardhat run scripts/e2e-sepolia.ts --network sepolia     # S2: full solo round, resolve, trail replay
+```
+
+Local dry run of `e2e-sepolia.ts` against a `npx hardhat node` (FHEVM mock), measured on the mock, not on Sepolia:
+- The Wardens play belief-greedy from public data only.
+- Outcome: game 1 caught on turn 7; surfacings on turns 3 (cell 25) and 6 (cell 24).
+- `resolve` (`FHE.checkSignatures`) succeeded, and the 8-handle trail `[19,18,26,25,24,24,24,24]` was decrypted in one call.
+- All 7 replay checks passed.
+- Gas:
+  - deploy: 3,273,704
+  - startSolo: 324,048
+  - moveWardens: 785,876–786,238 (814,827–814,844 on surfacing turns)
+  - resolve with an 8-entry trail: 331,280
+
 ## Status (S1, 14 Dec 2026): NEEDS_FUNDING
 
 The DEPLOYER, PLAYER1 and PLAYER2 wallets hold 0 Sepolia ETH, so `scripts/spike-sepolia.ts` stopped at its balance
