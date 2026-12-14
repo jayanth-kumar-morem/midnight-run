@@ -1,11 +1,11 @@
 import { createConfig, http } from 'wagmi'
-import { sepolia } from 'wagmi/chains'
 import { injected } from 'wagmi/connectors'
+import { appChain } from '../wallet/chains'
 
 export const wagmiConfig = createConfig({
-  chains: [sepolia],
+  chains: [appChain],
   connectors: [injected()],
-  transports: { [sepolia.id]: http() },
+  transports: { [appChain.id]: http() },
 })
 
 declare module 'wagmi' {

@@ -21,6 +21,18 @@ cd contracts && npm install && npx hardhat test
 cd ../frontend && npm install && npm run build
 ```
 
+## Running the frontend
+
+Three ways to play, picked by URL and env:
+
+| Mode | How | What is real |
+| --- | --- | --- |
+| Local chain | `cd contracts && npx hardhat node`, then `cd frontend && VITE_NETWORK=localhost npm run dev` | The real `MidnightRun` contract on a local node, with the FHEVM mock coprocessor (no real encryption). Use "Create guest", then "Local faucet". |
+| Demo | `npm run dev`, then open `/?demo=1` | Nothing: the same rules in browser memory, with no chain and no FHE. |
+| Sepolia | Set `VITE_MIDNIGHT_RUN_ADDRESS` (or the placeholder in `frontend/src/config.ts`) once deployed | Real FHEVM on Sepolia through the Zama relayer. Not deployed yet. |
+
+After recompiling the contracts, run `npm run sync-abi` to copy the ABI. To regenerate `docs/screens/`, run `node scripts/screens.mjs` against a running dev server; add `--demo` for demo mode. The script uses the system Chrome.
+
 ## License
 
 MIT (see `LICENSE`). `contracts/` is derived from the Zama FHEVM Hardhat template; its original
