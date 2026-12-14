@@ -3,7 +3,6 @@ import {
   BaseError,
   ContractFunctionRevertedError,
   createPublicClient,
-  http,
   parseEventLogs,
   toHex,
   type Address,
@@ -13,7 +12,8 @@ import {
   type WalletClient,
 } from 'viem'
 import { midnightRunAbi } from '../abi/midnightRun'
-import { CHAIN, NETWORK, explorerTx } from '../config'
+import { NETWORK, explorerTx } from '../config'
+import { rpcTransport } from '../wallet/chains'
 import { getFheClient } from './fheInstance'
 import {
   STATUS_NAMES,
@@ -51,6 +51,8 @@ export class ChainBackend implements GameBackend {
   readonly contract: Address
   private readonly wallet: WalletClient
   private readonly chain: Chain
+  /** Block of our latest receipt. Reads never go below it (see fresh()). */
+  private minBlock = 0n
 
   constructor(contract: Address, wallet: WalletClient, chain: Chain) {
     if (!wallet.account) throw new Error('wallet has no account')
@@ -58,20 +60,67 @@ export class ChainBackend implements GameBackend {
     this.wallet = wallet
     this.chain = chain
     this.account = wallet.account.address
-    this.pc = createPublicClient({ chain, transport: http(CHAIN.rpcUrl) }) as PublicClient
+    this.pc = createPublicClient({ chain, transport: rpcTransport() }) as PublicClient
+  }
+
+  /**
+   * Public RPCs load-balance across backends that can lag by a block or two. On Sepolia a view read right after
+   * our own receipt once returned the previous turn's state. So every read, simulation and log query is pinned
+   * to a block no older than our latest receipt. Errors other than a contract revert (for example a backend that
+   * does not have that block yet) are retried.
+   */
+  private async fresh<T>(fn: (blockNumber: bigint | undefined) => Promise<T>): Promise<T> {
+    let last: unknown
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        let at: bigint | undefined
+        if (this.minBlock > 0n) {
+          const head = await this.pc.getBlockNumber({ cacheTime: 0 })
+          at = head > this.minBlock ? head : this.minBlock
+        }
+        return await fn(at)
+      } catch (e) {
+        if (e instanceof BaseError && e.walk((x) => x instanceof ContractFunctionRevertedError)) throw e
+        last = e
+        await new Promise((r) => setTimeout(r, 1500))
+      }
+    }
+    throw last
   }
 
   private async write(fn: WriteName, args: readonly unknown[], label: string) {
     // Simulate first: surfaces custom errors (IllegalPawnMove, NotOver, ...) before any wallet prompt.
-    const { request } = await this.pc.simulateContract({
-      address: this.contract,
-      abi: midnightRunAbi,
-      functionName: fn,
-      args: args as never,
-      account: this.wallet.account!,
-    })
-    const hash = await this.wallet.writeContract({ ...(request as object), chain: this.chain } as never)
+    const { request } = await this.fresh((blockNumber) =>
+      this.pc.simulateContract({
+        address: this.contract,
+        abi: midnightRunAbi,
+        functionName: fn,
+        args: args as never,
+        account: this.wallet.account!,
+        blockNumber,
+      }),
+    )
+    // Estimate gas at the same pinned block and pass it explicitly. Otherwise the wallet re-estimates against its
+    // RPC's "latest", which on Sepolia was once a lagging backend still holding the previous turn's handle: resolve()
+    // then reverted in the estimate (KMSInvalidSigner from FHE.checkSignatures) although the proof was valid.
+    const { blockNumber: _pinned, ...sendable } = request as typeof request & { blockNumber?: bigint }
+    const gas = await this.fresh((blockNumber) =>
+      this.pc.estimateContractGas({
+        address: this.contract,
+        abi: midnightRunAbi,
+        functionName: fn,
+        args: args as never,
+        account: this.wallet.account!,
+        blockNumber,
+      } as never),
+    )
+    const hash = await this.wallet.writeContract({
+      ...(sendable as object),
+      gas: (gas * 12n) / 10n,
+      chain: this.chain,
+    } as never)
     const receipt = await this.pc.waitForTransactionReceipt({ hash })
+    if (receipt.blockNumber > this.minBlock) this.minBlock = receipt.blockNumber
     if (receipt.status !== 'success') throw new Error(`${label} reverted (tx ${hash})`)
     const events = parseEventLogs({ abi: midnightRunAbi, logs: receipt.logs }).filter(
       (l) => l.address.toLowerCase() === this.contract.toLowerCase(),
@@ -143,7 +192,9 @@ export class ChainBackend implements GameBackend {
   }
 
   async getGame(id: bigint): Promise<GameInfo> {
-    const g = await this.pc.readContract({ address: this.contract, abi: midnightRunAbi, functionName: 'getGame', args: [id] })
+    const g = await this.fresh((blockNumber) =>
+      this.pc.readContract({ address: this.contract, abi: midnightRunAbi, functionName: 'getGame', args: [id], blockNumber }),
+    )
     return {
       id,
       mode: g.mode === 0 ? 'solo' : 'pvp',
@@ -160,19 +211,20 @@ export class ChainBackend implements GameBackend {
   }
 
   posHandle(id: bigint) {
-    return this.pc.readContract({ address: this.contract, abi: midnightRunAbi, functionName: 'posHandle', args: [id] })
+    return this.fresh((blockNumber) =>
+      this.pc.readContract({ address: this.contract, abi: midnightRunAbi, functionName: 'posHandle', args: [id], blockNumber }),
+    )
   }
   caughtHandle(id: bigint) {
-    return this.pc.readContract({ address: this.contract, abi: midnightRunAbi, functionName: 'caughtHandle', args: [id] })
+    return this.fresh((blockNumber) =>
+      this.pc.readContract({ address: this.contract, abi: midnightRunAbi, functionName: 'caughtHandle', args: [id], blockNumber }),
+    )
   }
   async trailHandles(id: bigint) {
     return [
-      ...(await this.pc.readContract({
-        address: this.contract,
-        abi: midnightRunAbi,
-        functionName: 'trailHandles',
-        args: [id],
-      })),
+      ...(await this.fresh((blockNumber) =>
+        this.pc.readContract({ address: this.contract, abi: midnightRunAbi, functionName: 'trailHandles', args: [id], blockNumber }),
+      )),
     ]
   }
 
@@ -185,24 +237,32 @@ export class ChainBackend implements GameBackend {
   }
 
   async pawnHistory(id: bigint) {
-    const logs = await this.pc.getContractEvents({
-      address: this.contract,
-      abi: midnightRunAbi,
-      eventName: 'WardensMoved',
-      args: { id },
-      fromBlock: await this.fromBlock(id),
-    })
+    const fromBlock = await this.fromBlock(id)
+    const logs = await this.fresh((toBlock) =>
+      this.pc.getContractEvents({
+        address: this.contract,
+        abi: midnightRunAbi,
+        eventName: 'WardensMoved',
+        args: { id },
+        fromBlock,
+        toBlock: toBlock ?? 'latest',
+      }),
+    )
     return logs.sort((a, b) => a.args.turn! - b.args.turn!).map((l) => [...l.args.pawns!])
   }
 
   async surfacings(id: bigint) {
-    const logs = await this.pc.getContractEvents({
-      address: this.contract,
-      abi: midnightRunAbi,
-      eventName: 'Surfaced',
-      args: { id },
-      fromBlock: await this.fromBlock(id),
-    })
+    const fromBlock = await this.fromBlock(id)
+    const logs = await this.fresh((toBlock) =>
+      this.pc.getContractEvents({
+        address: this.contract,
+        abi: midnightRunAbi,
+        eventName: 'Surfaced',
+        args: { id },
+        fromBlock,
+        toBlock: toBlock ?? 'latest',
+      }),
+    )
     return logs.map((l) => ({ turn: l.args.turn!, handle: l.args.posHandle! }))
   }
 
@@ -210,10 +270,16 @@ export class ChainBackend implements GameBackend {
     const fhe = await getFheClient()
     const started = Date.now()
     let last: unknown
-    // The coprocessor may still be computing a fresh handle: retry for up to 3 minutes.
+    // The coprocessor may still be computing a fresh handle: retry for up to 3 minutes. Each attempt is capped at
+    // 30 s: a relayer request that never answers must not leave the game stuck on "decrypting".
     while (Date.now() - started < 180_000) {
       try {
-        const r = await fhe.publicDecrypt(handles)
+        const r = await Promise.race([
+          fhe.publicDecrypt(handles),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('relayer did not answer within 30 s')), 30_000),
+          ),
+        ])
         return {
           clearValues: r.clearValues,
           abiEncodedClearValues: r.abiEncodedClearValues as Hex,

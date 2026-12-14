@@ -11,11 +11,11 @@ import type { Address } from 'viem'
 export type NetworkKey = 'sepolia' | 'localhost'
 
 /**
- * PLACEHOLDER — the Sepolia deployment has not happened yet (wallets unfunded at S3).
- * After `npx hardhat run scripts/e2e-sepolia.ts --network sepolia` (or a deploy), paste the address here
- * or set VITE_MIDNIGHT_RUN_ADDRESS.
+ * MidnightRun on Sepolia, deployed from the DEPLOYER wallet by scripts/spike-sepolia.ts (14 Dec 2026).
+ * Its runtime bytecode matches the current contracts/ artifact (checked with scripts/sepolia-status.ts).
+ * See docs/sepolia-run.md. VITE_MIDNIGHT_RUN_ADDRESS overrides it.
  */
-export const SEPOLIA_MIDNIGHT_RUN_ADDRESS: Address | null = null
+export const SEPOLIA_MIDNIGHT_RUN_ADDRESS: Address | null = '0xE551396c3Af3051bBe59438d408e04E9f8534312'
 
 /** First contract deployed by account #0 on a fresh `npx hardhat node` (hardhat-deploy runs deploy/deploy.ts). */
 export const LOCAL_MIDNIGHT_RUN_ADDRESS: Address = '0x5FbDB2315678afecb367f032d93F642f64180aa3'

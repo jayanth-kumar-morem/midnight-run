@@ -42,7 +42,7 @@ export type WardensGame = {
 }
 
 /** Drives a Wardens game (solo, or the Wardens' side of PvP) from public information only. */
-export function useWardensGame(backend: GameBackend, gameId: bigint): WardensGame {
+export function useWardensGame(backend: GameBackend, gameId: bigint, startTx?: TxRecord): WardensGame {
   const [info, setInfo] = useState<GameInfo | null>(null)
   const [plan, setPlan] = useState<Pawns | null>(null)
   const [selected, setSelected] = useState<number | null>(null)
@@ -51,7 +51,7 @@ export function useWardensGame(backend: GameBackend, gameId: bigint): WardensGam
   const [lastSeen, setLastSeen] = useState<{ cell: number; turn: number } | null>(null)
   const [flash, setFlash] = useState<{ cell: number; key: number } | null>(null)
   const [belief, setBelief] = useState<Belief>(spawnBelief())
-  const [txs, setTxs] = useState<TxRecord[]>([])
+  const [txs, setTxs] = useState<TxRecord[]>(() => (startTx ? [startTx] : []))
   const [handles, setHandles] = useState<HandleRecord[]>([])
   const [end, setEnd] = useState<EndState | null>(null)
   const [busy, setBusy] = useState(false)
@@ -91,21 +91,30 @@ export function useWardensGame(backend: GameBackend, gameId: bigint): WardensGam
             ? 'Caught! Proving it onchain…'
             : 'Night is over. Settling the result onchain…',
       )
-      let r: Awaited<ReturnType<GameBackend['resolve']>>
-      try {
-        r = await backend.resolve(gameId, proof)
-      } catch (e) {
-        // In PvP the fugitive's browser may have resolved first: pick up the settled game instead.
-        const g = await backend.getGame(gameId)
-        if (g.status === 'active') throw e
-        setEnd({
-          status: g.status === 'caught' ? 'caught' : 'escaped',
-          resolveTx: null,
-          trailHandles: await backend.trailHandles(gameId),
-          verifiedOnchain: backend.kind !== 'demo',
-        })
-        setChip(g.status === 'caught' ? 'caught' : 'clear')
-        return
+      let r: Awaited<ReturnType<GameBackend['resolve']>> | undefined
+      let current = proof
+      for (let attempt = 1; !r; attempt++) {
+        try {
+          r = await backend.resolve(gameId, current)
+        } catch (e) {
+          // In PvP the fugitive's browser may have resolved first: pick up the settled game instead.
+          const g = await backend.getGame(gameId)
+          if (g.status !== 'active') {
+            setEnd({
+              status: g.status === 'caught' ? 'caught' : 'escaped',
+              resolveTx: null,
+              trailHandles: await backend.trailHandles(gameId),
+              verifiedOnchain: backend.kind !== 'demo',
+            })
+            setChip(g.status === 'caught' ? 'caught' : 'clear')
+            return
+          }
+          // A valid proof can still fail if the RPC node is a block behind (seen on Sepolia). Retry with a fresh one.
+          if (attempt >= 3 || /NotOver/.test(revertReason(e))) throw e
+          setMessage(`The network was a step behind. Retrying the proof (${attempt + 1}/3)…`)
+          await new Promise((res) => setTimeout(res, 5000))
+          current = await backend.publicDecrypt([await backend.caughtHandle(gameId)])
+        }
       }
       setTxs((t) => [...t, r.tx])
       setHandles((h) => [

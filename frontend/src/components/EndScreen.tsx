@@ -54,13 +54,18 @@ export function EndScreen({ backend, gameId, payload, onAgain }: { backend: Game
             ? `The Lantern Wardens closed the net on turn ${data.replay.catchTurn}. The town star is safe.`
             : 'Ten turns passed without a Warden landing on Tinsel.'}
         </p>
-        {end.verifiedOnchain && end.resolveTx ? (
+        {end.verifiedOnchain ? (
           <span className="badge ok">
             ✔ Verified onchain: <code>resolve()</code> checked the KMS proof of the “caught” bit
+            {end.resolveTx ? '' : ' (sent by the other player)'}
             {backend.kind === 'localhost' ? ' (local FHEVM mock)' : ''}
           </span>
         ) : (
-          <span className="badge warn">Demo mode: nothing was verified onchain</span>
+          <span className="badge warn">
+            {backend.kind === 'demo'
+              ? 'Demo mode: nothing was verified onchain'
+              : 'Not verified: resolve() did not complete, so the result was not proven onchain'}
+          </span>
         )}
       </header>
 

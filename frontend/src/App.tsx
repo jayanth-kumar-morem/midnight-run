@@ -9,13 +9,13 @@ import { WardensScreen, type EndPayload } from './components/WardensScreen'
 import { CHAIN, MIDNIGHT_RUN_ADDRESS } from './config'
 import { ChainBackend, revertReason } from './game/chainBackend'
 import { DemoBackend } from './game/demoBackend'
-import type { GameBackend } from './game/types'
+import type { GameBackend, TxRecord } from './game/types'
 import { appChain } from './wallet/chains'
 import { guestWalletClient, loadGuestKey } from './wallet/guest'
 
 type Screen =
   | { name: 'title' }
-  | { name: 'solo'; id: bigint }
+  | { name: 'solo'; id: bigint; startTx?: TxRecord }
   | { name: 'pvp-lobby' }
   | { name: 'fugitive'; id: bigint }
   | { name: 'pvp-wardens'; id: bigint }
@@ -61,7 +61,10 @@ export default function App() {
 
   useEffect(() => {
     if (params.get('demo') === '1' && params.get('autostart') === 'solo' && backend && screen.name === 'title') {
-      void (async () => setScreen({ name: 'solo', id: (await backend.startSolo()).id }))()
+      void (async () => {
+        const { id, tx } = await backend.startSolo()
+        setScreen({ name: 'solo', id, startTx: tx })
+      })()
     }
   }, [backend, screen.name])
 
@@ -76,8 +79,8 @@ export default function App() {
     setBusy(true)
     setError(null)
     try {
-      const { id } = await backend.startSolo()
-      setScreen({ name: 'solo', id })
+      const { id, tx } = await backend.startSolo()
+      setScreen({ name: 'solo', id, startTx: tx })
     } catch (e) {
       setError(revertReason(e))
     } finally {
@@ -119,7 +122,14 @@ export default function App() {
         />
       )}
       {backend && screen.name === 'solo' && (
-        <WardensScreen key={`s${screen.id}`} backend={backend} gameId={screen.id} onEnd={onEnd(screen.id)} onQuit={toTitle} />
+        <WardensScreen
+          key={`s${screen.id}`}
+          backend={backend}
+          gameId={screen.id}
+          startTx={screen.startTx}
+          onEnd={onEnd(screen.id)}
+          onQuit={toTitle}
+        />
       )}
       {backend && screen.name === 'pvp-wardens' && (
         <WardensScreen key={`w${screen.id}`} backend={backend} gameId={screen.id} onEnd={onEnd(screen.id)} onQuit={toTitle} />

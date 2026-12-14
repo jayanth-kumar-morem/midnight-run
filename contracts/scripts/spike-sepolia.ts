@@ -18,7 +18,7 @@ import * as path from "path";
 
 import { MidnightRun } from "../types";
 
-const MIN_BALANCE = ethers.parseEther("0.01");
+const MIN_BALANCE = ethers.parseEther("0.005");
 const OUT_MD = path.join(__dirname, "..", "..", "docs", "sepolia-run.md");
 const ETHERSCAN = "https://sepolia.etherscan.io";
 
@@ -27,7 +27,8 @@ type Row = { step: string; tx?: string; gas?: bigint; ms?: number; note?: string
 async function main() {
   const dryRun = network.name === "localhost";
   if (!dryRun && network.name !== "sepolia") throw new Error("run with --network sepolia (or localhost for a dry run)");
-  if (dryRun) await fhevm.initializeCLIApi();
+  // The plugin must be initialised on every network (not only localhost): its hooks run on contract calls.
+  await fhevm.initializeCLIApi();
   const [deployer] = await ethers.getSigners();
   if (!deployer) throw new Error("no DEPLOYER_PRIVATE_KEY loaded from ../private/.env");
 
@@ -82,15 +83,20 @@ async function main() {
     [17, 20, 22],
   ];
   let lastConfirmedAt = 0;
+  let handle = "";
   for (const [i, to] of turns.entries()) {
     const [rc, ms] = await timed(async () => (await game.connect(deployer).moveWardens(id, to)).wait());
     lastConfirmedAt = Date.now();
+    // The handle comes from this tx's CatchCheck event (a view read right after the receipt can be stale on Sepolia).
+    for (const l of rc!.logs) {
+      const p = game.interface.parseLog(l);
+      if (p?.name === "CatchCheck") handle = p.args.caughtHandle as string;
+    }
     rows.push({ step: `moveWardens turn ${i + 1} -> [${to.join(",")}]`, tx: rc!.hash, gas: rc!.gasUsed, ms });
     console.log(`turn ${i + 1} tx ${rc!.hash} gas ${rc!.gasUsed} (${ms} ms)`);
   }
 
   // Public decrypt of the caught bit via the relayer, retrying until the coprocessor has computed it.
-  const handle = await game.caughtHandle(id);
   const publicDecrypt = dryRun
     ? (h: string[]) => fhevm.publicDecrypt(h)
     : await createInstance({ ...SepoliaConfig, network: (network.config as { url: string }).url }).then(
@@ -99,7 +105,7 @@ async function main() {
   let res: Awaited<ReturnType<typeof publicDecrypt>> | undefined;
   let attempts = 0;
   let lastErr = "";
-  while (!res && Date.now() - lastConfirmedAt < 300_000) {
+  while (!res && Date.now() - lastConfirmedAt < 600_000) {
     attempts++;
     try {
       res = await publicDecrypt([handle]);

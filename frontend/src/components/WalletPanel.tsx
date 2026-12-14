@@ -1,15 +1,15 @@
 import { useEffect, useState } from 'react'
-import { createPublicClient, formatEther, http, parseEther, type Address, type Hex } from 'viem'
+import { createPublicClient, formatEther, parseEther, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { useAccount, useConnect, useDisconnect, useSendTransaction, useSwitchChain } from 'wagmi'
 import { CHAIN, GAME, NETWORK } from '../config'
 import { shortHex } from '../game/types'
-import { appChain } from '../wallet/chains'
+import { appChain, rpcTransport } from '../wallet/chains'
 import { createGuestKey, forgetGuestKey } from '../wallet/guest'
 
 export type PlayerSource = 'injected' | 'guest'
 
-const pc = createPublicClient({ chain: appChain, transport: http(CHAIN.rpcUrl) })
+const pc = createPublicClient({ chain: appChain, transport: rpcTransport() })
 
 function useBalance(addr: Address | null) {
   const [bal, setBal] = useState<bigint | null>(null)

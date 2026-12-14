@@ -12,12 +12,14 @@ export type EndPayload = { end: EndState; txs: TxRecord[]; handles: HandleRecord
 type Props = {
   backend: GameBackend
   gameId: bigint
+  /** The startSolo tx, so the Under-the-hood list starts with it. */
+  startTx?: TxRecord
   onEnd: (p: EndPayload) => void
   onQuit: () => void
 }
 
-export function WardensScreen({ backend, gameId, onEnd, onQuit }: Props) {
-  const g = useWardensGame(backend, gameId)
+export function WardensScreen({ backend, gameId, startTx, onEnd, onQuit }: Props) {
+  const g = useWardensGame(backend, gameId, startTx)
   const [tracks, setTracks] = useState(false)
   const [drawer, setDrawer] = useState(false)
 

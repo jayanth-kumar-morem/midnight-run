@@ -1,9 +1,9 @@
 // Optional in-browser "guest" wallet: a fresh key generated in THIS browser and kept in localStorage, so a player
 // can play without a wallet popup on every turn. The player funds it from their own wallet. No key of ours is
 // ever shipped in the frontend. Anyone with access to this browser profile can use the key: testnet only.
-import { createWalletClient, http, type Hex, type WalletClient } from 'viem'
+import { createWalletClient, type Hex, type WalletClient } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
-import { appChain } from './chains'
+import { appChain, rpcTransport } from './chains'
 
 const STORAGE_KEY = 'midnight-run.guest-wallet.v1'
 
@@ -23,5 +23,5 @@ export function forgetGuestKey(): void {
 }
 
 export function guestWalletClient(key: Hex): WalletClient {
-  return createWalletClient({ account: privateKeyToAccount(key), chain: appChain, transport: http() })
+  return createWalletClient({ account: privateKeyToAccount(key), chain: appChain, transport: rpcTransport() })
 }
