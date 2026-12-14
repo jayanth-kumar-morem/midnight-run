@@ -84,7 +84,9 @@ value. It is for deterministic mock tests only and is never deployed.
   - each relayer attempt is capped at 30 s and retried;
   - the RPC transport has a 30 s timeout and 5 retries;
   - `resolve` is retried with a fresh proof;
-  - `timeoutStep` is simulated against the pending block, because its outcome depends on `block.timestamp`.
+  - `timeoutStep` is simulated against the pending block, because its outcome depends on `block.timestamp`;
+  - event queries use windows of at most 5,000 blocks. A browser that joined a game finds its start block by walking
+    back, and the end screen retries its load.
 
 ## Shared code: `shared/`
 

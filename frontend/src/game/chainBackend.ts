@@ -27,6 +27,10 @@ import {
   type TxRecord,
 } from './types'
 
+/** Max blocks per getLogs query, and how far back to look for a game we did not create. */
+const LOG_CHUNK = 5_000n
+const LOOKBACK = 45_000n
+
 type WriteName = 'startSolo' | 'createPvP' | 'moveWardens' | 'moveFugitive' | 'timeoutStep' | 'resolve'
 
 /** Human-readable revert reason from a viem error (custom error name if the contract reverted). */
@@ -239,39 +243,73 @@ export class ChainBackend implements GameBackend {
     ]
   }
 
+  /**
+   * Block where game `id` started. Known if this browser created it; otherwise (e.g. the Wardens joined a PvP game)
+   * found by walking back in LOG_CHUNK windows. Public RPC backends differ in the getLogs range they accept, and a wide
+   * range failed intermittently on Sepolia ("Invalid parameters"), so no query spans more than LOG_CHUNK blocks.
+   */
   private async fromBlock(id: bigint): Promise<bigint> {
     const known = this.startBlocks.get(id)
     if (known !== undefined) return known
-    // Unknown start (e.g. joined a PvP game): look back a bounded window to stay within public-RPC log limits.
-    const head = await this.pc.getBlockNumber()
-    return head > 45_000n ? head - 45_000n : 0n
+    const head = await this.pc.getBlockNumber({ cacheTime: 0 })
+    const top = head > this.minBlock ? head : this.minBlock
+    for (let to = top; to >= 0n && top - to < LOOKBACK; to -= LOG_CHUNK) {
+      const from = to >= LOG_CHUNK ? to - LOG_CHUNK + 1n : 0n
+      const logs = await this.fresh(() =>
+        this.pc.getContractEvents({
+          address: this.contract,
+          abi: midnightRunAbi,
+          eventName: 'GameStarted',
+          args: { id },
+          fromBlock: from,
+          toBlock: to,
+        }),
+      )
+      if (logs.length > 0 && logs[0].blockNumber !== null) {
+        this.startBlocks.set(id, logs[0].blockNumber)
+        return logs[0].blockNumber
+      }
+      if (from === 0n) break
+    }
+    return top > LOOKBACK ? top - LOOKBACK : 0n
+  }
+
+  /** Event query from `fromBlock` to the pinned block, split into LOG_CHUNK windows. */
+  private chunked<T>(fromBlock: bigint, q: (from: bigint, to: bigint) => Promise<T[]>): Promise<T[]> {
+    return this.fresh(async (pinned) => {
+      const end = pinned ?? (await this.pc.getBlockNumber({ cacheTime: 0 }))
+      const out: T[] = []
+      for (let from = fromBlock; from <= end; from += LOG_CHUNK) {
+        const to = from + LOG_CHUNK - 1n < end ? from + LOG_CHUNK - 1n : end
+        out.push(...(await q(from, to)))
+      }
+      return out
+    })
   }
 
   async pawnHistory(id: bigint) {
-    const fromBlock = await this.fromBlock(id)
-    const logs = await this.fresh((toBlock) =>
+    const logs = await this.chunked(await this.fromBlock(id), (fromBlock, toBlock) =>
       this.pc.getContractEvents({
         address: this.contract,
         abi: midnightRunAbi,
         eventName: 'WardensMoved',
         args: { id },
         fromBlock,
-        toBlock: toBlock ?? 'latest',
+        toBlock,
       }),
     )
     return logs.sort((a, b) => a.args.turn! - b.args.turn!).map((l) => [...l.args.pawns!])
   }
 
   async surfacings(id: bigint) {
-    const fromBlock = await this.fromBlock(id)
-    const logs = await this.fresh((toBlock) =>
+    const logs = await this.chunked(await this.fromBlock(id), (fromBlock, toBlock) =>
       this.pc.getContractEvents({
         address: this.contract,
         abi: midnightRunAbi,
         eventName: 'Surfaced',
         args: { id },
         fromBlock,
-        toBlock: toBlock ?? 'latest',
+        toBlock,
       }),
     )
     return logs.map((l) => ({ turn: l.args.turn!, handle: l.args.posHandle! }))

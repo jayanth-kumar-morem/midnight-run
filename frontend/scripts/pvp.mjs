@@ -154,6 +154,8 @@ try {
     }
     // Tinsel's turn?
     const live = A.locator('.pad button:enabled')
+    if (!endA && (await live.count()) > 0 && /stepped onto you|survived the night/.test(ua))
+      throw new Error('tinsel: the pad is live although the game is over')
     if (!endA && (await live.count()) === 5) {
       const turn = Number(/Turn (\d+)/.exec((await A.locator('ol.turn-track').getAttribute('aria-label')) ?? '')?.[1] ?? 0)
       if (forceTimeout && turn === TIMEOUT_TURN) {

@@ -27,7 +27,7 @@ same transaction as the move.
 | | |
 | --- | --- |
 | Contract (Sepolia) | `MidnightRun` at [`0xE551396c3Af3051bBe59438d408e04E9f8534312`](https://sepolia.etherscan.io/address/0xE551396c3Af3051bBe59438d408e04E9f8534312). The runtime code is byte-for-byte the build of this repo's `contracts/` (`scripts/sepolia-status.ts` checks it). Source is not verified on Etherscan: we had no Etherscan API key. |
-| Played on Sepolia | 9 finished solo games (6 caught, 3 escaped) and 1 PvP game with two wallets (escaped), each settled by `resolve` with an onchain KMS proof check. See [PvP on Sepolia](#pvp-on-sepolia). Every transaction is listed in [`docs/sepolia-run.md`](docs/sepolia-run.md). |
+| Played on Sepolia | 10 finished solo games (7 caught, 3 escaped) and 4 PvP games with two wallets (1 escaped, 3 caught), each settled by `resolve` with an onchain KMS proof check. See [PvP on Sepolia](#pvp-on-sepolia). Every transaction is listed in [`docs/sepolia-run.md`](docs/sepolia-run.md). |
 | Frontend | Runs locally (`npm run dev`). Not hosted publicly yet. Hosting is prepared in `vercel.json`; see [`docs/hosting.md`](docs/hosting.md). |
 
 ## How to play
@@ -215,11 +215,20 @@ PvP ran end to end on Sepolia in game 14. Two Chrome windows played: Tinsel as P
 | Tinsel's click to tx sent (encrypt the direction, input proof, simulate) | 10–17 s (8 moves) |
 | Whole game, 22 txs | 711 s including a deliberate 180 s stall; 0.0000167 ETH |
 
-The run found three UI issues, now fixed and re-tested on the local node: both browsers racing to `resolve`, a pad
-that re-enabled for a moment, and PvP footprints that used the solo bot's model. Details are in
-[`docs/sepolia-run.md`](docs/sepolia-run.md#s5-pvp-on-sepolia-game-14-two-wallets-in-the-ui).
+Game 14 found three UI issues: both browsers racing to `resolve`, a pad that re-enabled for a moment, and PvP
+footprints that used the solo bot's model. All three were fixed. Three more PvP games on Sepolia (16–18) then found and
+fixed two more issues: the joining player's end screen sometimes failed to load the trail, and Tinsel's pad stayed
+live after a catch. The last game, 18, ran the final code: caught on turn 3, 7 txs, **0 reverted**, the replay passed
+in both browsers, and `verify-game.ts` re-verified it. Details are in [`docs/sepolia-run.md`](docs/sepolia-run.md)
+(sections S5 and S6).
 
-| Tinsel's view on Sepolia | End screen (Wardens) |
+| | PvP timing on Sepolia (games 16–17) |
+| --- | --- |
+| Tinsel's click to tx sent (encrypt the direction) | 7–15 s |
+| The Wardens' click to tx sent | 1–3 s |
+| One full round (Wardens' move to the next Wardens' move) | 31–48 s |
+
+| Tinsel's view on Sepolia (game 18) | End screen, Wardens (game 18) |
 | --- | --- |
 | ![Tinsel on Sepolia](docs/screens/sepolia-11-pvp-tinsel.png) | ![PvP end screen](docs/screens/sepolia-13-pvp-end-wardens.png) |
 

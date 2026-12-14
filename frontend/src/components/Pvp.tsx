@@ -150,7 +150,8 @@ export function FugitiveScreen({
   const [drawer, setDrawer] = useState(false)
   const [now, setNow] = useState(() => Date.now() / 1000)
   const checkedTurn = useRef(0)
-  const [checked, setChecked] = useState(0) // render copy of checkedTurn: the pad unlocks once the net check is done
+  const [checked, setChecked] = useState(0) // last turn whose net check came back "missed": the pad unlocks then
+  const [settling, setSettling] = useState(false) // caught or out of turns: waiting for `resolve`
   const ended = useRef(false)
   const ticking = useRef(false)
   // Latest txs/handles for onEnd without re-creating the polling callbacks on every change.
@@ -250,13 +251,15 @@ export function FugitiveScreen({
         const ch = await backend.caughtHandle(gameId)
         const proof = await backend.publicDecrypt([ch]) // on failure the next tick retries this turn
         checkedTurn.current = g.turn
-        setChecked(g.turn)
         const caught = proof.clearValues[ch] === true
         if (caught || over) {
+          // The pad stays locked: a caught Tinsel is frozen and the game only awaits `resolve`.
+          setSettling(true)
           ended.current = true
           await settle(proof, caught)
           return
         }
+        setChecked(g.turn) // unlocks the pad for this turn
         setMsg(`Turn ${g.turn}: the Wardens moved. The net missed you. Your move.`)
       }
     } finally {
@@ -294,7 +297,7 @@ export function FugitiveScreen({
     }
   }
 
-  const yourTurn = info?.status === 'active' && info.phase === 'fugitive' && checked >= info.turn
+  const yourTurn = info?.status === 'active' && info.phase === 'fugitive' && checked >= info.turn && !settling
   const timeoutAt = info ? info.lastActionAt + GAME.fugitiveTimeoutSec : 0
   const left = Math.max(0, Math.floor(timeoutAt - now))
 
@@ -309,8 +312,8 @@ export function FugitiveScreen({
         </div>
         <div className="head-right">
           <StatusChip
-            chip={busy ? 'tx' : yourTurn ? 'idle' : 'waiting'}
-            label={busy || yourTurn ? undefined : info?.phase === 'fugitive' ? 'Net check: decrypting…' : 'Wardens are moving…'}
+            chip={busy ? 'tx' : yourTurn ? 'idle' : settling ? 'resolving' : 'waiting'}
+            label={busy || yourTurn || settling ? undefined : info?.phase === 'fugitive' ? 'Net check: decrypting…' : 'Wardens are moving…'}
           />
           <button type="button" className="btn ghost small" onClick={() => setDrawer(true)}>
             Under the hood
@@ -354,6 +357,8 @@ export function FugitiveScreen({
               <br />
               If you wait {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')} more, anyone can force a random step.
             </>
+          ) : settling ? (
+            'The night is over for Tinsel. Settling the result onchain…'
           ) : (
             'Waiting for the Wardens…'
           )}

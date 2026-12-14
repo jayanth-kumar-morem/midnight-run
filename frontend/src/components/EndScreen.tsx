@@ -21,7 +21,7 @@ export function EndScreen({ backend, gameId, payload, onAgain }: { backend: Game
 
   useEffect(() => {
     let alive = true
-    void (async () => {
+    const load = async () => {
       const surf = await backend.surfacings(gameId)
       const all = [...new Set<Hex>([...end.trailHandles, ...surf.map((s) => s.handle)])]
       const [dec, pawnsByTurn] = await Promise.all([backend.publicDecrypt(all), backend.pawnHistory(gameId)])
@@ -29,6 +29,19 @@ export function EndScreen({ backend, gameId, payload, onAgain }: { backend: Game
       const surfaced = surf.map((s) => ({ turn: s.turn, cell: cellOf(dec.clearValues[s.handle]) }))
       const replay = replayGame({ mode, trail, pawnsByTurn, surfaced, outcome: end.status, maxTurns: GAME.maxTurns })
       if (alive) setData({ trail, pawnsByTurn, replay, surfaced })
+    }
+    void (async () => {
+      // Public RPCs and the relayer fail now and then: retry a few times before showing an error.
+      for (let attempt = 1; alive; attempt++) {
+        try {
+          await load()
+          if (alive) setError(null)
+          return
+        } catch (e) {
+          if (attempt >= 4) throw e
+          await new Promise((r) => setTimeout(r, 4000))
+        }
+      }
     })().catch((e) => alive && setError(revertReason(e)))
     return () => {
       alive = false
@@ -52,7 +65,9 @@ export function EndScreen({ backend, gameId, payload, onAgain }: { backend: Game
         <p className="muted">
           {caught && data?.replay.catchTurn
             ? `The Lantern Wardens closed the net on turn ${data.replay.catchTurn}. The town star is safe.`
-            : 'Ten turns passed without a Warden landing on Tinsel.'}
+            : caught
+              ? 'The Lantern Wardens closed the net. The town star is safe.'
+              : 'Ten turns passed without a Warden landing on Tinsel.'}
         </p>
         {end.verifiedOnchain ? (
           <span className="badge ok">

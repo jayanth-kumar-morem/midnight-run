@@ -120,6 +120,89 @@ code from before the fixes.
 | resolve | [0x0c28dab0…](https://sepolia.etherscan.io/tx/0x0c28dab03a2aa320d6a606f79be06a310317fce57f2a0926cd5234f20a5c91e7) | reverted | 58264 | 0.00093719 | 12336691 |
 total fee: 0.000016699453243943 ETH
 
+## S6: final checks on the live contract (games 15–18), 14 Dec 2026
+
+The contract is unchanged: `sepolia-status.ts` still shows its runtime code byte-for-byte equal to the repo's artifact.
+
+| game | how | result |
+|---|---|---|
+| 15 | `e2e-sepolia.ts`, solo, PLAYER1 | **Caught** on turn 5. `resolve` succeeded on the first try; 7/7 replay checks; `verify-game.ts` VERIFIED. Its tx table is in "e2e solo round (2026-12-14T15:33…)" at the end of this file |
+| 16 | `pvp.mjs --sepolia`, PLAYER1 Tinsel vs PLAYER2 Wardens | **Caught** on turn 6; 13 txs, **0 reverted**, a single `resolve` (the S5 double-resolve fix holds). Tinsel's end screen OK. **The Wardens' end screen failed to load the trail** (see issue 1). `verify-game.ts` VERIFIED |
+| 17 | same, after the fix for issue 1 | **Caught** on turn 5; 11 txs, **0 reverted**; both end screens OK, 6/6 replay checks in each. Tinsel's pad was still live after the catch (issue 2): the script clicked twice, and both calls failed in simulation, so no tx was sent. `verify-game.ts` VERIFIED |
+| 18 | same, **final code** (after the fix for issue 2) | **Caught** on turn 3; 7 txs, **0 reverted**; turn-2 blocked move = silent stay (trail `[17, 25, 25]`); both end screens OK, 6/6 replay checks in each; no UI errors. `verify-game.ts` VERIFIED |
+
+Issues found and fixed in S6. Both were verified on the local node first, then on Sepolia in the game that followed:
+
+1. **The joining player's end screen could not load the trail** ("Invalid parameters were provided to the RPC method").
+   The Wardens' browser did not create the game, so it did not know its start block. It queried `WardensMoved` and
+   `Surfaced` over a 45,000-block range. Public RPC backends differ in the `getLogs` range they accept, and they can lag
+   behind the head; game 14's identical query had happened to pass. The fix:
+   - the start block is now found by walking back in 5,000-block windows (`GameStarted`), then cached;
+   - every event query is split into 5,000-block windows;
+   - the end screen retries its load 4 times;
+   - a caught game whose replay is missing no longer shows the escape subtitle.
+2. **Tinsel's pad unlocked after a catch.** The pad unlocked as soon as the turn's caught bit was decrypted, even when
+   it said caught. It now unlocks only on "missed". Once caught, or out of turns, it stays locked with "Proving
+   onchain…" until `resolve`. `pvp.mjs` now fails if the pad is live after the catch message.
+
+PvP timings (games 16–17, from the UI log):
+
+- Tinsel's click to tx sent: 7–15 s (encrypting the direction and the input proof);
+- the Wardens' click to tx sent: 1–3 s;
+- one full PvP round, from one Wardens' move to the next: 31–48 s.
+
+Screenshots `docs/screens/sepolia-10…13-pvp-*.png` are now from game 18. `sepolia-14-pvp-wardens-timeout.png` is still
+from game 14.
+
+### Game 16 (PvP)
+
+| call | tx | status | gas used | gas price (gwei) | block |
+|---|---|---|---|---|---|
+| createPvP | [0x6e82986b…](https://sepolia.etherscan.io/tx/0x6e82986b446687e94899f24caa63dfe94b89784a55066401575261f9c9e0b8f8) | ok | 1294737 | 0.000855705 | 12336792 |
+| moveWardens [9,12,14] | [0xfe96ea4e…](https://sepolia.etherscan.io/tx/0xfe96ea4e82c0ead3212feb0ce09e8af40536b2b5a9c86ebbacc2d08411bdbdd5) | ok | 415522 | 0.000908745 | 12336793 |
+| moveFugitive | [0xa33d358a…](https://sepolia.etherscan.io/tx/0xa33d358a15580c9e7c2da939edb139588de695669f797f167978091d8ca3eb47) | ok | 1092374 | 0.000984306 | 12336795 |
+| moveWardens [17,20,22] | [0x67e9a54b…](https://sepolia.etherscan.io/tx/0x67e9a54bcee53a40b06b1a53e0d5056d5437d0dae7ef9d07c1237edc05501baf) | ok | 415522 | 0.000976836 | 12336796 |
+| moveFugitive | [0xd2749de2…](https://sepolia.etherscan.io/tx/0xd2749de25fc3c1b365ef5fbbca596cad61aa16720ea7cc0ca73ff8469dde3953) | ok | 1092390 | 0.000969798 | 12336798 |
+| moveWardens [25,19,30] | [0xbf2f54cb…](https://sepolia.etherscan.io/tx/0xbf2f54cb5b772207c02807da6db74bbcceacaa464db704c21272561dde36d87b) | ok | 415522 | 0.000972796 | 12336799 |
+| moveFugitive | [0x5b257d00…](https://sepolia.etherscan.io/tx/0x5b257d00276cdf868153c71ff94c4c8ed133015d6c3939b5fa4a29f019b08f24) | ok | 1209707 | 0.000982659 | 12336802 |
+| moveWardens [26,20,29] | [0x6b72fba2…](https://sepolia.etherscan.io/tx/0x6b72fba2334fbbdfd906df125daf36ba8a3685c71ed3efc0fb3c61b0bad46aaa) | ok | 415518 | 0.00096095 | 12336803 |
+| moveFugitive | [0x4e557e21…](https://sepolia.etherscan.io/tx/0x4e557e2131776206919e2621034db862f6fb51c96b2fc7e281a576ea35b500e9) | ok | 1092386 | 0.000992228 | 12336805 |
+| moveWardens [27,19,21] | [0x0f319632…](https://sepolia.etherscan.io/tx/0x0f319632a89e94ec5234d036884d9306a78461e43047704546afcd93fe94f5e7) | ok | 415522 | 0.000980658 | 12336806 |
+| moveFugitive | [0x69760ee1…](https://sepolia.etherscan.io/tx/0x69760ee1bc0e1f244e05862ad58677c63c8fe09d063901107ba61ea6a8d73c37) | ok | 1092390 | 0.000975497 | 12336808 |
+| moveWardens [28,11,22] | [0x25e5e688…](https://sepolia.etherscan.io/tx/0x25e5e68892dea994a8168496c31e9e1dd17a2e6744695afeca33739e61c7daff) | ok | 415518 | 0.000955345 | 12336809 |
+| resolve | [0x6e8a0d92…](https://sepolia.etherscan.io/tx/0x6e8a0d92aa5fa59b9e7a243b823ef9d577091a3faef4753c89b4c336b9c7a749) | ok | 1016415 | 0.00096007 | 12336810 |
+total fee: 0.00000994807757513 ETH
+
+### Game 17 (PvP)
+
+| call | tx | status | gas used | gas price (gwei) | block |
+|---|---|---|---|---|---|
+| createPvP | [0x406405f4…](https://sepolia.etherscan.io/tx/0x406405f4d5622c4ae53e9d3caa4ebe0a6ed1b73ec39cab6f7aef904ef5d04b47) | ok | 1294733 | 0.000856302 | 12336874 |
+| moveWardens [9,12,14] | [0x0bec292c…](https://sepolia.etherscan.io/tx/0x0bec292cae12ab0cefb08e009817ac65c22b395fe54c40f893af52bc835ad646) | ok | 415518 | 0.000897805 | 12336875 |
+| moveFugitive | [0xf2b71e92…](https://sepolia.etherscan.io/tx/0xf2b71e92951621f958142ac3bf37729a337d4cf800e708102cb8dd0af160307a) | ok | 1092386 | 0.000989026 | 12336877 |
+| moveWardens [17,20,22] | [0x9018cb5e…](https://sepolia.etherscan.io/tx/0x9018cb5e1e49f93d7c413741838e6cb51e69f40a79676f7dac778d06af86bb48) | ok | 415518 | 0.001016994 | 12336878 |
+| moveFugitive | [0xcb741f7b…](https://sepolia.etherscan.io/tx/0xcb741f7b9e9f93a0895bdee650137c0e711ff96fb90b5fa7973329180c3140e6) | ok | 1092378 | 0.000949681 | 12336880 |
+| moveWardens [25,19,30] | [0x0cb0e4e0…](https://sepolia.etherscan.io/tx/0x0cb0e4e0ee66a4c8443cef1617036edd0aad75a54be0c9852ac07a4edf6c8229) | ok | 415518 | 0.001031985 | 12336881 |
+| moveFugitive | [0xdf0eeecb…](https://sepolia.etherscan.io/tx/0xdf0eeecb380594b960860334fc077a9f9abff52f1bc89c9dcd69d56cd72afa6d) | ok | 1209683 | 0.00096046 | 12336883 |
+| moveWardens [26,20,29] | [0xffc3e968…](https://sepolia.etherscan.io/tx/0xffc3e968f61118af48a1e77fedc2945f1b8f893cb82bf2f0a23371f0b1b8bfb7) | ok | 415518 | 0.000999136 | 12336884 |
+| moveFugitive | [0x8532658a…](https://sepolia.etherscan.io/tx/0x8532658a8c335c0a7056d49858eb32186864a4730da263606e05520058310ae4) | ok | 1092366 | 0.001075273 | 12336886 |
+| moveWardens [27,19,28] | [0x35543477…](https://sepolia.etherscan.io/tx/0x35543477ec4b7ba41b0caa19e8077e4d92c7cf97e4a7b7253e0a366c1b7511cd) | ok | 415518 | 0.001042596 | 12336887 |
+| resolve | [0x1e2e236d…](https://sepolia.etherscan.io/tx/0x1e2e236d5223ababd3548d09037ebc632f21844a70ed4563395e357a5c6fd749) | ok | 895454 | 0.000995722 | 12336888 |
+total fee: 0.000008527376483994 ETH
+
+### Game 18 (PvP, final code)
+
+| call | tx | status | gas used | gas price (gwei) | block |
+|---|---|---|---|---|---|
+| createPvP | [0x32b5ebb2…](https://sepolia.etherscan.io/tx/0x32b5ebb2d4b47ed78a0dec2416c4f90babc1b52be1103002c4d7c615b5d12118) | ok | 1294733 | 0.00093737 | 12336913 |
+| moveWardens [9,12,14] | [0xe9674f89…](https://sepolia.etherscan.io/tx/0xe9674f8981858fbedf1fabda642eb85926527fba74c0b71f75bba73fb331f593) | ok | 415518 | 0.000845337 | 12336915 |
+| moveFugitive | [0xc95b0f27…](https://sepolia.etherscan.io/tx/0xc95b0f2776693127aee039d67dedc80d60d785c8b665b8bdb95c906da7d42372) | ok | 1092378 | 0.000922855 | 12336917 |
+| moveWardens [17,20,22] | [0x146aa809…](https://sepolia.etherscan.io/tx/0x146aa809e0f26d68a07a1c034c3ad7e1051b0276b34cb58ca05045c35f77c343) | ok | 415518 | 0.00096236 | 12336918 |
+| moveFugitive | [0xfa01118f…](https://sepolia.etherscan.io/tx/0xfa01118f6e7d87563adb72beb2e9f99df4f91c4c78123255bf9b082e95a05911) | ok | 1092386 | 0.000831659 | 12336920 |
+| moveWardens [25,19,30] | [0x22997ba4…](https://sepolia.etherscan.io/tx/0x22997ba46eb151d7acab6a4267fb4c61855b6851670f71811c064bd6a871a38e) | ok | 415518 | 0.000878 | 12336921 |
+| resolve | [0x21c17a26…](https://sepolia.etherscan.io/tx/0x21c17a265c312887450a4168f61ec4831a47f031a023ceea4ef3cb1fd58001b1) | ok | 761358 | 0.000916205 | 12336922 |
+total fee: 0.00000494375847221 ETH
+
 ## Earlier status (S1/S2): NEEDS_FUNDING
 
 At S1 and S2 all three wallets held 0 Sepolia ETH, so nothing was sent. Dry-run numbers on the local FHEVM mock are in
@@ -251,7 +334,7 @@ It drives "Ask the Lantern Keeper", then "Move Wardens". The page's `window.ethe
 which holds PLAYER1's key (read from `../private/.env`) and signs there. The page sees only the address, tx hashes and
 signatures. Receipts below come from `scripts/tx-receipts.ts`.
 
-### Games 12 and 13 (final run; all `sepolia-*.png` screenshots come from these)
+### Games 12 and 13 (final solo UI run; the solo `sepolia-0*.png` screenshots come from these)
 
 Game 12 was caught on turn 4: title, wallet, surfacing, caught, replay and drawer shots. It took 116 s from `startSolo` sent to `resolve` sent.
 Game 13 escaped after 10 turns: mid-game and mobile shots. It took 193 s from `startSolo` sent to `resolve` sent.
@@ -344,3 +427,29 @@ total fee: 0.000017880763961374 ETH
 | moveWardens [18,28,22] | [0xe84800ab…](https://sepolia.etherscan.io/tx/0xe84800abf795996bf450e604b2a73bbd81066d13f9da29e59f73fe9e9e681c25) | ok | 1580972 | 0.001063933 | 12336289 |
 
 total fee: 0.000005972028260424 ETH
+## e2e solo round, game 15, S6 (2026-12-14T15:33:29.860Z)
+
+- Contract: [0xE551396c3Af3051bBe59438d408e04E9f8534312](https://sepolia.etherscan.io/address/0xE551396c3Af3051bBe59438d408e04E9f8534312), game 15, outcome **Caught**, played by PLAYER1 (0x00BA2C91B4fe8973C0f884b096ca53Fb2a7937B2)
+- Spend: 0.000011044903197777 ETH from PLAYER1 for the whole round
+- Relayer: @zama-fhe/relayer-sdk against https://relayer.testnet.zama.org; decrypt latency measured from the tx receipt
+- Replay: ✔ spawn in rows 2-3; ✔ every step is a stay or an orthogonal neighbour; ✔ never steps onto a Warden; ✔ frozen after capture; ✔ surfaced cells match the trail; ✔ outcome matches the first Warden landing; ✔ solo flee rule (safe step if one exists, else stay)
+
+| step | tx | gas | gas price (gwei) | wall ms | note |
+|---|---|---|---|---|---|
+| reuse deployment |  |  |  |  | 0xE551396c3Af3051bBe59438d408e04E9f8534312 |
+| startSolo -> game 15 (PLAYER1) | [0x7cbf1f8c…](https://sepolia.etherscan.io/tx/0x7cbf1f8c7191384b01007e5cc3b31255d2c774c8c28388bc908288aaa341b1c1) | 1179511 | 0.001148989 | 11568 |  |
+| turn 1: moveWardens [9,12,14] | [0x233d1413…](https://sepolia.etherscan.io/tx/0x233d1413062f12e7d4d33d278ed382a574d2168050437adaae2c4d401963a79e) | 1463832 | 0.001131828 | 23640 |  |
+| turn 1: decrypt caught |  |  |  | 3127 | caught=false (1 tries) |
+| turn 2: moveWardens [17,20,22] | [0x59f76a3a…](https://sepolia.etherscan.io/tx/0x59f76a3a9431f33b73c0350b7e5d44290c474ddd220f6e7c399eb95d81869007) | 1463832 | 0.001185852 | 9154 |  |
+| turn 2: decrypt caught |  |  |  | 6020 | caught=false (1 tries) |
+| turn 3: moveWardens [18,28,22] | [0x35a0ffed…](https://sepolia.etherscan.io/tx/0x35a0ffed5cb32ad59dea937a11c51f70e46d5981dfa80a18c6e7b0d110db4acb) | 1580972 | 0.001169033 | 6296 |  |
+| turn 3: decrypt caught |  |  |  | 5371 | caught=false (1 tries) |
+| turn 3: decrypt surfaced pos |  |  |  | 8007 | Tinsel seen at cell 31 |
+| turn 4: moveWardens [18,29,23] | [0x8e47b743…](https://sepolia.etherscan.io/tx/0x8e47b74365deb1c13ddb307c0be6b53beaebad8700637f0ec1466f3744315ec7) | 1463647 | 0.001200964 | 4296 |  |
+| turn 4: decrypt caught |  |  |  | 4861 | caught=false (1 tries) |
+| turn 5: moveWardens [18,29,31] | [0x8917cc53…](https://sepolia.etherscan.io/tx/0x8917cc534982c8280c08681a6a043d622320170b59273c8441a4aea1748202e7) | 1463466 | 0.001071714 | 18765 |  |
+| turn 5: decrypt caught |  |  |  | 5415 | caught=true (1 tries) |
+| resolve (checkSignatures) by PLAYER1 | [0xf214425d…](https://sepolia.etherscan.io/tx/0xf214425ded6532f3337ce2950996066fc0b1a5e3873c40093dd345e96c76c771) | 1016415 | 0.001104422 | 6166 | Caught |
+| decrypt trail (6 handles, 1 call) |  |  |  | 3675 | [23,31,31,31,31,31] |
+| off-chain trail replay |  |  |  |  | all checks pass (7 checks) |
+
