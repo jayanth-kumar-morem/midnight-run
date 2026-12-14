@@ -11,7 +11,6 @@ import "solidity-coverage";
 import * as dotenv from "dotenv";
 
 import "./tasks/accounts";
-import "./tasks/FHECounter";
 
 // Secrets are loaded ONLY from the private env file outside the repo. Never log these values.
 // Expected keys: DEPLOYER_PRIVATE_KEY, PLAYER1_PRIVATE_KEY, PLAYER2_PRIVATE_KEY (+ optional SEPOLIA_RPC_URL, ETHERSCAN_API_KEY).

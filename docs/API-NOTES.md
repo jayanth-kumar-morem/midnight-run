@@ -269,3 +269,14 @@ Docs: https://docs.zama.org/protocol/solidity-guides/development-guide/hcu.md
 - **`@fhevm/solidity` 0.13.4 is the latest; we use 0.11.1.** The plugin's peer dependency is `^0.11.1`, which for 0.x means `<0.12`. The Sepolia host addresses are identical, and every function used here exists in 0.11.1.
 - **You can't branch or revert on an `ebool`.** `ebool` is `type ebool is bytes32` (encrypted-types L4), with no conversion to `bool`. Use `FHE.select`.
 - `FHE.rand*` must run in a transaction, not an `eth_call` [docs]. Spawn and steps happen in txs.
+
+## 12. S1 findings (14 Dec 2026)
+
+- **The legacy relayer SDK still works on Sepolia.** `publicDecrypt` through `https://relayer.testnet.zama.org` succeeded with both 0.4.1 and 0.4.5. 0.4.5 logs a "`createInstance` is deprecated" warning. The KMS proof verified against the Sepolia KMSVerifier. Details are in `docs/sepolia-run.md`. No switch to `@zama-fhe/sdk` is needed for now.
+- **You can check a proof without deploying anything.** `KMSVerifier.verifyDecryptionEIP712KMSSignatures(bytes32[] handles, bytes abiEncodedClearValues, bytes proof) returns (bool)` can be `eth_call`ed, and it reverts on a tampered cleartext. `scripts/relayer-check.ts` does this.
+- **Hardhat scripts need a node for the plugin's CLI API.** `fhevm.initializeCLIApi()` only supports `--network localhost` (a running `npx hardhat node`) or `--network sepolia`, not the in-process `hardhat` network. Tests don't need it.
+- **The mock debugger reads cleartexts without ACL.** `fhevm.debugger.decryptEuint(FhevmType.euint32, handle)` and `fhevm.debugger.decryptEbool(handle)` let tests check hidden state while the contract grants no address access.
+- **ACL checks in tests**: take `ACLAddress` from `fhevm.getCoprocessorConfig(contractAddress)`, then call `isAllowed(bytes32 handle, address account)` and `isAllowedForDecryption(bytes32 handle)` (ACL.sol L441 / L450).
+- **MidnightRun on the mock** (`computeTransactionHCU`):
+  - `startSolo`: 269,096 global HCU, 269,032 depth.
+  - Solo `moveWardens` (41 FHE ops): 1,817,000 global HCU (9.1% of 20M) and 674,000 depth (13.5% of 5M).
