@@ -1,0 +1,33 @@
+# dependencies
+node_modules/
+
+# secrets — never commit (keys live outside the repo in ../private/.env)
+.env
+.env.*
+*.env
+!.env.example
+
+# build / tool output
+artifacts/
+cache/
+coverage/
+coverage.json
+.coverage_artifacts/
+.coverage_cache/
+.coverage_contracts/
+dist/
+types/
+typechain-types/
+fhevmTemp/
+deployments/localhost/
+deployments/hardhat/
+
+# pipeline runtime files (logs, pids, session ids)
+pipeline/PIDS
+pipeline/SESSION
+pipeline/*.log
+
+# misc
+.DS_Store
+*.log
+*.tsbuildinfo
