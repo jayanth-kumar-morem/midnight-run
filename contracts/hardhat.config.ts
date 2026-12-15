@@ -14,7 +14,7 @@ import "./tasks/accounts";
 
 // Secrets are loaded ONLY from the private env file outside the repo. Never log these values.
 // Expected keys: DEPLOYER_PRIVATE_KEY, PLAYER1_PRIVATE_KEY, PLAYER2_PRIVATE_KEY (+ optional SEPOLIA_RPC_URL, ETHERSCAN_API_KEY).
-const PRIVATE_ENV_PATH = "/Users/jay/o1/hackathons/zama-s5/private/.env";
+const PRIVATE_ENV_PATH = process.env.MIDNIGHT_ENV_PATH ?? "../../private/.env";
 const privateEnv: Record<string, string> = {};
 dotenv.config({ path: PRIVATE_ENV_PATH, processEnv: privateEnv });
 
