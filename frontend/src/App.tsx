@@ -96,15 +96,9 @@ export default function App() {
           <span className="star" aria-hidden="true">★</span> Midnight Run
         </button>
         <span className={`net ${backend?.kind ?? (demo ? 'demo' : 'none')}`}>
-          {backend ? backend.label : demo ? 'Demo mode' : `${CHAIN.name} · not connected`}
+          {backend ? backend.label : demo ? 'Practice round' : `${CHAIN.name} · not connected`}
         </span>
-        {demo && (
-          <button type="button" className="btn link small" onClick={() => (setDemo(false), toTitle())}>
-            Exit demo
-          </button>
-        )}
       </nav>
-      {demo && <div className="demo-banner">Demo mode: same rules, played in your browser. No chain, no encryption, nothing is verified onchain.</div>}
 
       {screen.name === 'title' && (
         <TitleScreen

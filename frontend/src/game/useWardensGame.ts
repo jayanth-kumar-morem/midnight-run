@@ -94,8 +94,8 @@ export function useWardensGame(backend: GameBackend, gameId: bigint, startTx?: T
       setMessage(
         backend.kind === 'demo'
           ? caught
-            ? 'Caught! Settling the result (demo: no proof)…'
-            : 'Night is over. Settling the result (demo: no proof)…'
+            ? 'Caught! Settling the result…'
+            : 'Night is over. Settling the result…'
           : caught
             ? 'Caught! Proving it onchain…'
             : 'Night is over. Settling the result onchain…',

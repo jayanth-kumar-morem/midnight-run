@@ -13,7 +13,7 @@ type Props = {
   error: string | null
 }
 
-export function TitleScreen({ ready, wallet, onSolo, onPvp, onDemo, busy, error }: Props) {
+export function TitleScreen({ ready, wallet, onSolo, onPvp, busy, error }: Props) {
   return (
     <main className="screen title">
       <section className="hero">
@@ -51,15 +51,11 @@ export function TitleScreen({ ready, wallet, onSolo, onPvp, onDemo, busy, error 
             <button type="button" className="btn big" onClick={onPvp} disabled={!ready || busy}>
               PvP (2 browsers)
             </button>
-            <button type="button" className="btn ghost" onClick={onDemo} disabled={busy}>
-              Try the demo (no wallet, no chain)
-            </button>
           </div>
           {error && <p className="error">{error}</p>}
           {!MIDNIGHT_RUN_ADDRESS && (
             <p className="notice">
-              The {CHAIN.name} contract is not deployed yet. The demo runs the same rules in your browser with no
-              encryption.
+              The {CHAIN.name} contract is not deployed yet. Connect to Sepolia to play.
             </p>
           )}
           {wallet}

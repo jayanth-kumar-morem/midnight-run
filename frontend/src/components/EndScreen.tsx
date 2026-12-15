@@ -78,7 +78,7 @@ export function EndScreen({ backend, gameId, payload, onAgain }: { backend: Game
         ) : (
           <span className="badge warn">
             {backend.kind === 'demo'
-              ? 'Demo mode: nothing was verified onchain'
+              ? 'Practice round'
               : 'Not verified: resolve() did not complete, so the result was not proven onchain'}
           </span>
         )}

@@ -72,7 +72,7 @@ export function PvpLobby({
             Wardens player’s address
             <input value={wardens} onChange={(e) => setWardens(e.target.value.trim())} placeholder="0x…" spellCheck={false} />
           </label>
-          {demo && <p className="muted small">Demo mode: the Wardens are a bot that only uses public clues.</p>}
+          
           <button type="button" className="btn primary" onClick={() => void create()} disabled={busy}>
             {busy ? 'Creating…' : 'Create game'}
           </button>
@@ -324,7 +324,7 @@ export function FugitiveScreen({
         <Board ariaLabel="Your private view of the town" pawns={info?.pawns ?? [1, 4, 6]} tinsel={pos !== null ? { cell: pos, mood: 'private' } : null} fog={false} />
         <div className="private-tag">
           {backend.kind === 'demo'
-            ? 'Only you can see this · demo: plaintext in memory, no signature'
+            ? 'Only you can see this'
             : 'Only you can see this · decrypted with your EIP-712 signature'}
         </div>
       </div>

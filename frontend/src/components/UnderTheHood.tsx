@@ -28,7 +28,7 @@ export function UnderTheHood({ open, onClose, contract, backendLabel, handles, t
           Backend: {backendLabel}
           <br />
           Contract:{' '}
-          {contract ? cUrl ? <a href={cUrl} target="_blank" rel="noreferrer">{shortHex(contract)}</a> : <code>{shortHex(contract)}</code> : 'none (demo)'}
+          {contract ? cUrl ? <a href={cUrl} target="_blank" rel="noreferrer">{shortHex(contract)}</a> : <code>{shortHex(contract)}</code> : 'none'}
         </p>
         <h3>Ciphertext handles</h3>
         <p className="muted small">Handles are pointers to ciphertexts. Seeing one reveals nothing; the ACL decides who may decrypt.</p>

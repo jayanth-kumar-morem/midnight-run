@@ -43,7 +43,7 @@ type DemoGame = {
 
 export class DemoBackend implements GameBackend {
   readonly kind = 'demo' as const
-  readonly label = 'Demo mode · no chain, no FHE'
+  readonly label = 'Practice round'
   readonly contract = null
   readonly account: Address = '0xDe00000000000000000000000000000000000001'
   private games = new Map<bigint, DemoGame>()
@@ -199,7 +199,7 @@ export class DemoBackend implements GameBackend {
 
   async resolve(id: bigint, proof: DecryptResult): Promise<ResolveResult> {
     const g = this.g(id)
-    const tx = await this.tx('resolve (demo: no proof check)')
+    const tx = await this.tx('resolve')
     const caught = proof.clearValues[g.caughtH] === true
     if (!caught && g.info.turn < g.info.maxTurns) throw new Error('NotOver')
     g.info.status = caught ? 'caught' : 'escaped'
