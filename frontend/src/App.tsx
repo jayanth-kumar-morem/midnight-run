@@ -99,6 +99,7 @@ export default function App() {
           {backend ? backend.label : demo ? 'Practice round' : `${CHAIN.name} · not connected`}
         </span>
       </nav>
+      <p className="muted small" style={{ textAlign: 'center', margin: '4px 0' }}>This project is not audited, endorsed or operated by Zama. Use at your own risk.</p>
 
       {screen.name === 'title' && (
         <TitleScreen

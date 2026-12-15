@@ -1,5 +1,7 @@
 # Midnight Run: Catch the Tinsel Thief
 
+> **Disclaimer:** This project is not audited, endorsed or operated by Zama. Use at your own risk.
+
 A hide-and-seek game on Zama's FHEVM (Sepolia testnet), built for the Zama Developer Program, Season 5 (confidential
 gaming).
 
